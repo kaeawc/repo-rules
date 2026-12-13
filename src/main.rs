@@ -116,6 +116,8 @@ fn git(root: &Path, args: &[&str]) -> anyhow::Result<Vec<u8>> {
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_COMMON_DIR")
         .env("GIT_NO_LAZY_FETCH", "1")
+        // A path that starts with `:` is a path, not a pattern.
+        .env("GIT_LITERAL_PATHSPECS", "1")
         .output()
         .context("start git")?;
     ensure!(out.status.success(), "git {}: {}", args[0], String::from_utf8_lossy(&out.stderr).trim());
@@ -137,12 +139,13 @@ fn show(root: &Path, sha: &str, path: &str) -> anyhow::Result<Option<String>> {
     let full = format!("{}{path}", prefix.trim_end_matches('\n'));
     // From the top down: behind a symlink or a submodule the file may have existed, so it isn't new.
     for (end, _) in full.match_indices('/').chain([(full.len(), "")]) {
-        let (part, mode) = (&full[..end], if end == full.len() { "100" } else { "040000" });
+        let (part, last) = (&full[..end], end == full.len());
         let entry = git(root, &["ls-tree", "--full-tree", "-z", sha, "--", part])?;
-        if entry.is_empty() {
+        let (is_file, is_dir) = (entry.starts_with(b"100"), entry.starts_with(b"040000"));
+        if entry.is_empty() || (is_file && !last) {
             return Ok(None);
         }
-        ensure!(entry.starts_with(mode.as_bytes()), "{part} at {sha} is a symlink, a submodule or the wrong kind of file");
+        ensure!(if last { is_file } else { is_dir }, "{part} at {sha} is a symlink, a submodule or a directory, not a file");
     }
     // Git stores what a filter such as LFS made of the file, which needn't hold the number.
     let attr = git(root, &["check-attr", "-z", "--source", sha, "filter", "--", path])?;

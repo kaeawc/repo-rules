@@ -84,8 +84,8 @@ values are gone is an error.
 
 ## Limits
 
-- A `ratchet` can't compare a file that goes through a git filter, such as Git LFS: that is exit 2. It needs git
-  2.40 or newer.
+- A `ratchet` can't compare a file that went through a git filter at the base, such as Git LFS: that is exit 2. It
+  needs git 2.40 or newer.
 - It reads text, not Rust: a match in a comment or a string counts.
 - For rules about the shape of code, use [ast-grep](https://ast-grep.github.io).
 

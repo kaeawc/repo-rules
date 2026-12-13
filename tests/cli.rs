@@ -151,7 +151,8 @@ fn a_file_behind_a_git_filter_is_an_error_not_new() {
     commit(&root);
     let sub = root.join("sub");
     std::fs::write(sub.join("codecov.yml"), "  target: 10%\n").expect("write");
-    std::fs::remove_file(sub.join(".gitattributes")).expect("rm");
+    // Staged too: git falls back to the index for attributes.
+    assert!(Command::new("git").args(["rm", "-q", ".gitattributes"]).current_dir(&sub).status().expect("git").success());
     let (code, _, err) = repo_rules_err(&sub, &["check", "--base", "HEAD"]);
     assert_eq!(code, Some(2), "{err}");
     assert!(err.contains("git filter"), "{err}");
@@ -198,10 +199,36 @@ fn a_file_under_what_was_a_symlink_is_an_error_not_new() {
     std::fs::write(sub.join("codecov.yml"), "  target: 10%\n").expect("write");
     let (code, _, err) = repo_rules_err(&sub, &["check", "--base", "HEAD"]);
     assert_eq!(code, Some(2), "the root itself: {err}");
+    assert!(err.contains("is a symlink"), "{err}");
     let rules = RATCHET.replace("codecov.yml", "sub/codecov.yml");
     std::fs::write(root.join("repo-rules.toml"), rules).expect("write");
     let (code, _, err) = repo_rules_err(&root, &["check", "--base", "HEAD"]);
     assert_eq!(code, Some(2), "a directory below the root: {err}");
+    assert!(err.contains("is a symlink"), "{err}");
+}
+
+#[test]
+fn only_a_file_that_was_really_absent_is_new() {
+    // `sub` was a file, so nothing can have been below it.
+    let root = repo("ratchet-was-file", &[("repo-rules.toml", &RATCHET.replace("codecov.yml", "sub/codecov.yml")), ("sub", "")]);
+    commit(&root);
+    std::fs::remove_file(root.join("sub")).expect("rm");
+    std::fs::create_dir(root.join("sub")).expect("mkdir");
+    std::fs::write(root.join("sub/codecov.yml"), "  target: 10%\n").expect("write");
+    let (code, _, err) = repo_rules_err(&root, &["check", "--base", "HEAD"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(err.contains("nothing was compared"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_is_never_a_git_pattern() {
+    let root =
+        repo("ratchet-magic", &[("repo-rules.toml", &RATCHET.replace("codecov.yml", ":codecov.yml")), (":codecov.yml", "  target: 80%\n")]);
+    commit(&root);
+    std::fs::write(root.join(":codecov.yml"), "  target: 10%\n").expect("write");
+    let (code, _, err) = repo_rules_err(&root, &["check", "--base", "HEAD"]);
+    assert_eq!(code, Some(1), "{err}");
 }
 
 #[test]
