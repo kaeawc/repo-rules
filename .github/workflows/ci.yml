@@ -65,6 +65,9 @@ jobs:
         with:
           path: ${{ steps.setup.outputs.toolchain-path }}
           key: ${{ steps.setup.outputs.toolchain-key }}
+      # What tests wrote. ci-setup refuses an entry with a symlink that leads out of `target`.
+      - if: github.event_name == 'push'
+        run: rm -rf target/tmp
       - if: github.event_name == 'push' && contains(fromJSON('["miss", "partial"]'), steps.setup.outputs.deps)
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
