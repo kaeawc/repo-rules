@@ -40,11 +40,11 @@ pattern = 'thread::sleep\('
 allow = [{ files = "src/clock.rs", why = "the one place that sleeps" }]
 
 [[forbid]]
-id = "pinned-actions"
-why = "pin actions to a full commit SHA"
-files = [".github/workflows/*.yml"]
-pattern = '\buses: '
-unless = 'uses: (?:[^@\s]+@[0-9a-f]{40}\b|\./)'            # fine if the same line also matches this
+id = "ignored-test"
+why = "say why the test is ignored"
+files = ["**/*.rs"]
+pattern = '#\[ignore'
+unless = '#\[ignore = "'                     # a line that also matches this is fine
 
 [[agree]]
 id = "msrv"
@@ -82,14 +82,14 @@ base that has a symlink, a submodule or a directory in its place. A brand new fi
 An `allow` entry lets through exactly one move, `from` to `to`, and is a problem once the number is not `to` any
 more. Numbers may be written as integers or floats.
 
-A rule can't go quietly out of date. An exception (`allow` or `unless`) nothing needs any more is a problem, and a
-rule whose files or values are gone is an error.
+A rule can't go quietly out of date. An `allow` entry nothing needs any more is a problem, and a rule whose files or
+values are gone is an error. If nothing matches the `pattern` of a rule with `unless`, the rule holds and a note says so.
 
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Every rule holds (a note on stderr says what a `ratchet` had nothing to compare) |
+| 0 | Every rule holds (a note on stderr says which rules had nothing to compare or excuse) |
 | 1 | A rule is broken, or an exception is out of date, or a number moved the wrong way |
 | 2 | Can't check: a bad rules file, an unknown rule, a missing file, a `ratchet` without `--base`, a `--base` that isn't a commit here, a `ratchet` file that is a symlink or that git ignores, a number that is missing, not a number, or matched more than once |
 
