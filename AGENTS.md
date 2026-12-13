@@ -49,7 +49,7 @@ the middle one. Repeat until one merge is left, then fix forward. By hand:
 gh workflow run ci.yml -f job=rust -f ref=<full sha> -f test='test(=name)'
 ```
 
-If it also fails on your machine, [one-unit](https://github.com/kaeawc/one-unit) finds the merge in seconds:
+If it also fails on your machine, [one-unit](https://github.com/tinkworks/one-unit) finds the merge in seconds:
 
 ```bash
 one-unit test repo-rules::bin/repo-rules rules::tests::<name> --range <last green sha>..origin/main
