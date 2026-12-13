@@ -43,7 +43,7 @@ jobs:
     steps:
       # The code, the toolchain and the dependencies, at the same time. If only a cache fails, it warns and
       # cargo gets what is missing. Dependabot can't update it: ci-setup's README says which commit to pin.
-      - uses: kaeawc/ci-setup@1c8b2a2177016a0659cbd1f4195477ceb609ba4c # 0.2.0
+      - uses: tinkworks/ci-setup@1c8b2a2177016a0659cbd1f4195477ceb609ba4c # 0.2.0
         id: setup
         with:
           sha: ${{ inputs.ref }}
@@ -141,4 +141,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       # Adds the commands that find the merge to blame. ci-verdict is only downloaded then.
       - if: failure() && github.workflow == 'CI' && github.event_name == 'push'
-        uses: kaeawc/ci-verdict/red-main@5e673bc63e8ee64567767a04a7ab526a4526e86b # main after 0.3.0: that release has no action
+        uses: tinkworks/ci-verdict/red-main@5e673bc63e8ee64567767a04a7ab526a4526e86b # main after 0.3.0: that release has no action
