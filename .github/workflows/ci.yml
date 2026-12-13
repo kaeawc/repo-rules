@@ -41,11 +41,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      # The code, the toolchain and the dependencies, at the same time. If only a cache fails, the job goes
-      # on and cargo gets what is missing; without the code, the next step fails.
-      - uses: kaeawc/ci-setup@b4eaa891241a77940739a1e4585c0252018c8d7a # 0.1.0
+      # The code, the toolchain and the dependencies, at the same time. If only a cache fails, it warns and
+      # cargo gets what is missing. Dependabot can't update it: ci-setup's README says which commit to pin.
+      - uses: kaeawc/ci-setup@1c8b2a2177016a0659cbd1f4195477ceb609ba4c # 0.2.0
         id: setup
-        continue-on-error: true
         with:
           sha: ${{ inputs.ref }}
       - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
@@ -60,15 +59,15 @@ jobs:
         env:
           TEST: ${{ inputs.test }}
       # Main saves both for everyone, after the tests passed. A pull request's own would serve only itself.
-      - if: github.event_name == 'push' && steps.setup.outputs.toolchain == 'miss'
+      - if: github.event_name == 'push' && steps.setup.outputs.toolchain != 'hit'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.setup.outputs.toolchain-path }}
           key: ${{ steps.setup.outputs.toolchain-key }}
       # What tests wrote. ci-setup refuses an entry with a symlink that leads out of `target`.
-      - if: github.event_name == 'push'
+      - if: github.event_name == 'push' && steps.setup.outputs.deps != 'hit'
         run: rm -rf target/tmp
-      - if: github.event_name == 'push' && contains(fromJSON('["miss", "partial"]'), steps.setup.outputs.deps)
+      - if: github.event_name == 'push' && steps.setup.outputs.deps != 'hit'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.setup.outputs.deps-path }}
