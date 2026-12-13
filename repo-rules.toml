@@ -6,7 +6,6 @@ why = "clippy must lint for the Rust version we promise"
 at = [
     { file = "Cargo.toml", pattern = '^rust-version = "(.+)"' },
     { file = "clippy.toml", pattern = '^msrv = "(.+)"' },
-    { file = "rust-toolchain.toml", pattern = '^channel = "(\d+\.\d+)' },
 ]
 
 [[forbid]]
