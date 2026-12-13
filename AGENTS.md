@@ -42,8 +42,8 @@ Merging a version change publishes it. Do it without asking once the version is 
 
 ## Main is red
 
-The run summary lists the merges it covers. Run the failed test alone at a commit in that range
-until you find the one that broke it, then fix forward:
+The run summary lists the merges it covers and has the command that reruns each failed test alone at
+the middle one. Repeat until one merge is left, then fix forward. By hand:
 
 ```bash
 gh workflow run ci.yml -f job=rust -f ref=<full sha> -f test='test(=name)'
