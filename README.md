@@ -1,7 +1,7 @@
 # repo-rules
 
-Checks a repository's written rules without compiling anything: text that must not appear, and values that must
-match across files.
+Checks a repository's written rules without compiling anything: text that must not appear, values that must
+match across files, and numbers that may only move one way.
 
 ```console
 $ repo-rules check
@@ -21,6 +21,7 @@ cargo install --locked --git https://github.com/kaeawc/repo-rules
 ```bash
 repo-rules check                 # every rule
 repo-rules check --rule sleep    # one rule
+repo-rules check --base <rev>    # also compare with a commit, for `ratchet` rules
 repo-rules list                  # the rules, and why each exists
 ```
 
@@ -41,10 +42,34 @@ at = [
     { file = "Cargo.toml", pattern = '^rust-version = "(.+)"' },
     { file = "clippy.toml", pattern = '^msrv = "(.+)"' },
 ]
+
+[[ratchet]]
+id = "coverage"
+why = "coverage only goes up"
+file = "codecov.yml"
+pattern = '^\s*target: (\d+(?:\.\d+)?)%'   # exactly one group, matching exactly once
+may = "rise"                                # or "fall"
+allow = [{ from = 80, to = 78, why = "dropped generated code" }]
 ```
 
 Patterns are [regular expressions](https://docs.rs/regex/latest/regex/#syntax), matched a line at a time. In
 globs, `*` stops at `/` and `**` doesn't. It checks the files git tracks and new ones git doesn't ignore.
+
+A `ratchet` compares a number now with the same number at the commit given to `--base`, and a move the wrong way
+is a problem. There is no default `--base`: `HEAD` would compare nothing in CI, and `origin/main` may not exist.
+A `ratchet` without `--base` is an error, and the tool never fetches. A bad `--base` is an error even when no
+`ratchet` is checked.
+
+- Locally: `repo-rules check --base "$(git merge-base origin/main HEAD)"`
+- GitHub Actions: `fetch-depth: 2` on checkout and `--base HEAD^`, for a pull request's merge commit and for a
+  push of one squash or merge commit. A shallower clone has no base to compare with.
+
+If the file, or the number in it, isn't in the base, the rule holds and a note on stderr says nothing was compared.
+So changing the pattern or the file in the same commit as the number escapes the check; the note is the only sign.
+A `ratchet`'s file must be one git tracks or would add, so a symlink or an ignored file is an error, and so is a
+base that has a symlink, a submodule or a directory in its place. A brand new file counts, and holds with the note.
+An `allow` entry lets through exactly one move, `from` to `to`, and is a problem once the number is not `to` any
+more. Numbers may be written as integers or floats.
 
 A rule can't go quietly out of date. An exception nothing needs any more is a problem, and a rule whose files or
 values are gone is an error.
@@ -53,12 +78,14 @@ values are gone is an error.
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Every rule holds |
-| 1 | A rule is broken, or an exception is out of date |
-| 2 | Can't check: a bad rules file, an unknown rule, a missing file |
+| 0 | Every rule holds (a note on stderr says what a `ratchet` had nothing to compare) |
+| 1 | A rule is broken, or an exception is out of date, or a number moved the wrong way |
+| 2 | Can't check: a bad rules file, an unknown rule, a missing file, a `ratchet` without `--base`, a `--base` that isn't a commit here, a `ratchet` file that is a symlink or that git ignores, a number that is missing, not a number, or matched more than once |
 
 ## Limits
 
+- A `ratchet` can't compare a file that went through a git filter at the base, such as Git LFS: that is exit 2. It
+  needs git 2.40 or newer.
 - It reads text, not Rust: a match in a comment or a string counts.
 - For rules about the shape of code, use [ast-grep](https://ast-grep.github.io).
 

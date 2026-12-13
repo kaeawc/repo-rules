@@ -45,5 +45,4 @@ gh workflow run ci.yml -f job=rust -f ref=<full sha> -f test='test(=name)'
 
 ## Next
 
-1. `ratchet`: a number that may only move one way between two commits, such as a coverage floor.
-2. `removed`: text that may not disappear without a reason, such as a test.
+1. `removed`: text that may not disappear without a reason, such as a test.
