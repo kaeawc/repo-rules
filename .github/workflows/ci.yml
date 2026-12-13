@@ -114,7 +114,8 @@ jobs:
       - run: shellcheck scripts/*.sh
       - run: typos
 
-  # The one check to require. On main it also lists the merges this run covers.
+  # The one check to require. On main it also lists the merges this run covers and, when red, how to find
+  # the one to blame.
   ci:
     if: always()
     needs: [rust, policy]
@@ -138,3 +139,6 @@ jobs:
           SHA: ${{ inputs.ref || github.sha }}
           RUN_ID: ${{ github.run_id }}
           GH_TOKEN: ${{ github.token }}
+      # Adds the commands that find the merge to blame. ci-verdict is only downloaded then.
+      - if: failure() && github.workflow == 'CI' && github.event_name == 'push'
+        uses: kaeawc/ci-verdict/red-main@0a98352ac59fc43a0f34ce7e85f1e0dcc6c89b98 # main after 0.3.0: that release has no action
