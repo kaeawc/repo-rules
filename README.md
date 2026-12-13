@@ -13,8 +13,12 @@ repo-rules: 2 rule(s), 2 problem(s)
 ## Install
 
 ```bash
-cargo install --locked --git https://github.com/kaeawc/repo-rules
+cargo binstall --git https://github.com/kaeawc/repo-rules repo-rules    # a prebuilt binary
 ```
+
+Or unpack `repo-rules-<target>-v<version>.tar.gz` from the
+[releases](https://github.com/kaeawc/repo-rules/releases): Linux on x86_64 and arm64, macOS on Apple silicon.
+Elsewhere, build it with `cargo install --locked --git https://github.com/kaeawc/repo-rules`.
 
 ## Use
 
