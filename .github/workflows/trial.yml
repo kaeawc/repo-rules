@@ -18,13 +18,17 @@ jobs:
           set -euo pipefail
           gh --version | head -1
           cd "$RUNNER_TEMP"
-          gh release download v2.107.0 --repo cli/cli --pattern '*checksums.txt'
+          gh release download v2.107.0 --repo cli/cli --pattern '*linux_amd64.tar.gz'
+          s=$(python3 -c 'import time; print(time.time())')
+          curl -fsSL -o rr.tar.gz https://github.com/kaeawc/repo-rules/releases/download/v0.3.0/repo-rules-x86_64-unknown-linux-musl-v0.3.0.tar.gz
+          echo "135c6b4ac2f2259aa7c38ecf63c64f6c6be1165672cdca8b7705a201e1c8cb68  rr.tar.gz" | shasum -a 256 -c -
+          e=$(python3 -c 'import time; print(time.time())'); python3 -c "print('check download+sha256', round($e - $s, 2), 's')"
           now() { python3 -c 'import time; print(time.time())'; }
           for i in 1 2 3 4 5; do
             s=$(now)
-            gh attestation verify ./*checksums.txt --repo cli/cli --source-ref refs/heads/trunk >/dev/null 2>verify.log || { echo "refused: $(tail -1 verify.log)"; }
+            gh attestation verify ./*linux_amd64.tar.gz --repo cli/cli >/dev/null 2>verify.log || { echo "refused: $(tail -1 verify.log)"; }
             e=$(now); python3 -c "print('check', $i, round($e - $s, 2), 's')"
           done
-          gh attestation verify ./*checksums.txt --repo cli/cli --format json --jq '.[0].verificationResult.signature.certificate | {sourceRepositoryRef, sourceRepositoryDigest, buildSignerURI}'
-          echo changed >>"$(ls ./*checksums.txt)"
-          if gh attestation verify ./*checksums.txt --repo cli/cli >/dev/null 2>&1; then echo "CHANGED FILE PASSED"; exit 1; else echo "changed file refused"; fi
+          gh attestation verify ./*linux_amd64.tar.gz --repo cli/cli --format json --jq '.[0].verificationResult.signature.certificate | {sourceRepositoryRef, sourceRepositoryDigest, buildSignerURI}'
+          echo changed >>"$(ls ./*linux_amd64.tar.gz)"
+          if gh attestation verify ./*linux_amd64.tar.gz --repo cli/cli >/dev/null 2>&1; then echo "CHANGED FILE PASSED"; exit 1; else echo "changed file refused"; fi
