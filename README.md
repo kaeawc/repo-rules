@@ -66,6 +66,11 @@ allow = [{ from = 80, to = 78, why = "dropped generated code" }]
 Patterns are [regular expressions](https://docs.rs/regex/latest/regex/#syntax), matched a line at a time. In
 globs, `*` stops at `/` and `**` doesn't. It checks the files git tracks and new ones git doesn't ignore.
 
+An `agree` compares every line its patterns match, so one pattern is enough when the values are in one file. Finding
+only one value is an error.
+
+`files = ["src/**/*.rs"]` is faster than `["**/*.rs"]` in a large repository: git then looks for new files only in `src`.
+
 A `ratchet` compares a number now with the same number at the commit given to `--base`, and a move the wrong way
 is a problem. There is no default `--base`: `HEAD` would compare nothing in CI, and `origin/main` may not exist.
 A `ratchet` without `--base` is an error, and the tool never fetches. A bad `--base` is an error even when no
