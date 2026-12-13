@@ -15,6 +15,8 @@ pub(crate) struct Rules {
     #[serde(default)]
     agree: Vec<Agree>,
     #[serde(default)]
+    limit: Vec<Limit>,
+    #[serde(default)]
     ratchet: Vec<Ratchet>,
 }
 
@@ -54,6 +56,16 @@ struct Place {
     file: String,
     /// The first group is the value.
     pattern: String,
+}
+
+/// A size no matching file may go over.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Limit {
+    id: String,
+    why: String,
+    files: Vec<String>,
+    max_bytes: usize,
 }
 
 /// A number that may only move one way since the base commit.
@@ -140,8 +152,9 @@ impl Rules {
     pub(crate) fn list(&self) -> impl Iterator<Item = (&str, &str)> {
         let forbid = self.forbid.iter().map(|r| (r.id.as_str(), r.why.as_str()));
         let agree = self.agree.iter().map(|r| (r.id.as_str(), r.why.as_str()));
+        let limit = self.limit.iter().map(|r| (r.id.as_str(), r.why.as_str()));
         let ratchet = self.ratchet.iter().map(|r| (r.id.as_str(), r.why.as_str()));
-        forbid.chain(agree).chain(ratchet)
+        forbid.chain(agree).chain(limit).chain(ratchet)
     }
 
     /// Checks the rules named in `only` (all of them if empty).
@@ -159,6 +172,9 @@ impl Rules {
         }
         for r in self.agree.iter().filter(|r| on(&r.id)) {
             r.check(read, &mut out.problems).with_context(|| format!("rule `{}`", r.id))?;
+        }
+        for r in self.limit.iter().filter(|r| on(&r.id)) {
+            r.check(paths, read, &mut out.problems).with_context(|| format!("rule `{}`", r.id))?;
         }
         for r in self.ratchet.iter().filter(|r| on(&r.id)) {
             let base = need(&mut base).with_context(|| format!("rule `{}`", r.id))?;
@@ -244,6 +260,26 @@ impl Agree {
             }
             ensure!(found, "`{}` matches nothing in {}", place.pattern, place.file);
         }
+        Ok(())
+    }
+}
+
+impl Limit {
+    fn check(&self, paths: &[String], read: &mut Read<'_>, problems: &mut Vec<Problem>) -> anyhow::Result<()> {
+        let files = globs(&self.files)?;
+        let mut looked = false;
+        for path in paths.iter().filter(|p| files.is_match(p)) {
+            looked = true;
+            let size = read(path)?.len();
+            if size > self.max_bytes {
+                problems.push(Problem {
+                    at: path.clone(),
+                    id: self.id.clone(),
+                    message: format!("{size} bytes, {} over the limit of {}: {}", size - self.max_bytes, self.max_bytes, self.why),
+                });
+            }
+        }
+        ensure!(looked, "`files` matches no file");
         Ok(())
     }
 }
@@ -390,6 +426,16 @@ mod tests {
         let got = check(rules, &[("Cargo.toml", "\nrust-version = \"1.99\""), ("clippy.toml", "msrv = \"1.98\"")]).unwrap();
         assert_eq!(got, ["clippy.toml:1: [msrv] `1.98` here, `1.99` at Cargo.toml:2: one version"]);
         assert!(check(rules, &[("Cargo.toml", "rust-version = \"1.99\""), ("clippy.toml", "")]).is_err(), "a value that went missing");
+    }
+
+    #[test]
+    fn a_file_over_its_limit_is_reported_with_how_far() {
+        let rules = "[[limit]]\nid = 'size'\nwhy = 'read on every turn'\nfiles = ['**/AGENTS.md']\nmax_bytes = 4\n";
+        assert_eq!(check(rules, &[("AGENTS.md", "abcd"), ("README.md", "abcdefgh")]).unwrap(), [""; 0], "at the limit");
+        let got = check(rules, &[("AGENTS.md", "abcd"), ("web/AGENTS.md", "ab\nc\u{e9}d")]).unwrap();
+        assert_eq!(got, ["web/AGENTS.md: [size] 7 bytes, 3 over the limit of 4: read on every turn"]);
+        assert!(check(rules, &[("README.md", "")]).is_err(), "no file matches");
+        assert!(Rules::parse(&rules.replace("= 4", "= -1")).is_err());
     }
 
     #[test]

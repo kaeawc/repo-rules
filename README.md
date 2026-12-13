@@ -1,7 +1,7 @@
 # repo-rules
 
 Checks a repository's written rules without compiling anything: text that must not appear, values that must
-match across files, and numbers that may only move one way.
+match across files, files that must stay small, and numbers that may only move one way.
 
 ```console
 $ repo-rules check
@@ -53,6 +53,12 @@ at = [
     { file = "Cargo.toml", pattern = '^rust-version = "(.+)"' },
     { file = "clippy.toml", pattern = '^msrv = "(.+)"' },
 ]
+
+[[limit]]
+id = "agents-size"
+why = "agents read it on every turn: move detail into docs/"
+files = ["**/AGENTS.md"]
+max_bytes = 12_000                          # for each file
 
 [[ratchet]]
 id = "coverage"

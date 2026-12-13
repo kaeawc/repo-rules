@@ -20,3 +20,9 @@ id = "bare-allow"
 why = "use #[expect(lint, reason = \"...\")]"
 files = ["src/**/*.rs"]
 pattern = '#!?\[allow\('
+
+[[limit]]
+id = "agents-size"
+why = "agents read it on every turn: say it shorter, or say it in the README"
+files = ["AGENTS.md"]
+max_bytes = 3_000
