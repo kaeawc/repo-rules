@@ -66,29 +66,36 @@ jobs:
     if: inputs.job != 'rust'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      RUSTUP_TOOLCHAIN: stable # the runner's own: nothing compiles, so don't download the pinned one
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ inputs.ref }}
-          fetch-depth: 2 # a pull request's merge commit and the base it merges into
+          fetch-depth: 0 # release-plan needs every tag when the version changed
       - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: cargo-deny@0.22.2,cargo-shear@1.14.1,shellcheck@0.11.0,typos@1.53.0,zizmor@1.33.1
       - run: pip install --user --no-deps actionlint-py==1.7.12.25
+      - name: Install our own tools
+        if: github.event_name == 'pull_request'
+        run: |
+          scripts/install-tool.sh lock-rules 0.3.0 534a267857e7d80ef3de706963a347f549a1038be71b51edd8b3fc7d7dc7f02a
+          scripts/install-tool.sh release-plan 0.2.0 e5c5fdfbb6bbc0c29db1d1f8d2ce792232e79368658cb7f873e6c674a7406aea
       - run: cargo deny --locked check
-      # Shows the change, and fails on a changed checksum, which cargo-deny doesn't look for.
-      - name: lock-rules
+      # Shows the change, and fails on a changed checksum, which cargo-deny doesn't look for. Duplicates
+      # and sources are cargo-deny's to judge: it knows which platforms count.
+      - if: github.event_name == 'pull_request'
+        run: lock-rules --base HEAD^1 --warn duplicate --warn source
+      # Says whether this raises the version, so that merging it publishes one, and fails on one that went down.
+      - name: release-plan
         if: github.event_name == 'pull_request'
         env:
-          VERSION: 0.1.0
-          SHA256: 3272067a60f2b6dd8eecf53e054d932ac9f11568eeb2cc0601901338f7b4f622
+          BRANCH: ${{ github.head_ref }}
         run: |
-          archive="lock-rules-x86_64-unknown-linux-musl-v$VERSION.tar.gz"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" "https://github.com/kaeawc/lock-rules/releases/download/v$VERSION/$archive"
-          echo "$SHA256  $RUNNER_TEMP/$archive" | sha256sum --check --quiet
-          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/lock-rules" --base HEAD^1
+          set -o pipefail
+          release-plan pr --branch "$BRANCH" --base HEAD^1 --build-path .github/workflows/release.yml | tee -a "$GITHUB_STEP_SUMMARY"
       - run: cargo shear
       - run: actionlint
       - run: zizmor --offline --quiet --min-severity medium .github/workflows
