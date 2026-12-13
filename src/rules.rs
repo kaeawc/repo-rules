@@ -145,6 +145,10 @@ impl Rules {
         if let Some([id, _]) = ids.windows(2).find(|w| w[0] == w[1]) {
             bail!("two rules are called `{id}`");
         }
+        let files = rules.forbid.iter().flat_map(|r| r.files.iter().map(|f| (&r.id, f)));
+        for (id, file) in files.chain(rules.ratchet.iter().map(|r| (&r.id, &r.file))) {
+            ensure!(!file.split('/').any(|part| part == ".."), "{id}: `{file}` leads out of the folder being checked");
+        }
         for a in &rules.agree {
             ensure!(!a.at.is_empty(), "{}: needs a place to look in", a.id);
         }
@@ -261,18 +265,19 @@ impl Agree {
             let pattern = one_group(&place.pattern)?;
             let mut found = false;
             for (n, line) in (1..).zip(read(&place.file)?.lines()) {
-                let Some(value) = pattern.captures(line).and_then(|c| c.get(1)) else { continue };
-                found = true;
-                values += 1;
-                let (value, at) = (value.as_str(), format!("{}:{n}", place.file));
-                match &first {
-                    None => first = Some((value.to_owned(), at)),
-                    Some((want, _)) if want == value => {}
-                    Some((want, from)) => problems.push(Problem {
-                        at,
-                        id: self.id.clone(),
-                        message: format!("`{value}` here, `{want}` at {from}: {}", self.why),
-                    }),
+                for value in pattern.captures_iter(line).filter_map(|c| c.get(1)) {
+                    found = true;
+                    values += 1;
+                    let (value, at) = (value.as_str(), format!("{}:{n}", place.file));
+                    match &first {
+                        None => first = Some((value.to_owned(), at)),
+                        Some((want, _)) if want == value => {}
+                        Some((want, from)) => problems.push(Problem {
+                            at,
+                            id: self.id.clone(),
+                            message: format!("`{value}` here, `{want}` at {from}: {}", self.why),
+                        }),
+                    }
                 }
             }
             ensure!(found, "`{}` matches nothing in {}", place.pattern, place.file);
@@ -438,6 +443,8 @@ mod tests {
         assert_eq!(check(rules, &[("a.toml", "x = { rev = \"a1\" }\ny = { rev = \"a1\" }")]).unwrap(), [""; 0]);
         let got = check(rules, &[("a.toml", "x = { rev = \"a1\" }\ny = { rev = \"b2\" }")]).unwrap();
         assert_eq!(got, ["a.toml:2: [rev] `b2` here, `a1` at a.toml:1: bump them together"]);
+        let got = check(rules, &[("a.toml", "x = { rev = \"a1\" }, y = { rev = \"b2\" }")]).unwrap();
+        assert_eq!(got, ["a.toml:1: [rev] `b2` here, `a1` at a.toml:1: bump them together"], "two on one line");
         assert!(check(rules, &[("a.toml", "x = { rev = \"a1\" }")]).is_err(), "one value agrees with itself forever");
     }
 
@@ -544,6 +551,8 @@ mod tests {
             "[[agree]]\nid = 'a'\nwhy = ''\nat = []",
             &format!("{NO_SLEEP}{NO_SLEEP}"),
             &format!("{NO_SLEEP}typo = 1"),
+            &NO_SLEEP.replace("src/", "../src/"),
+            "[[ratchet]]\nid = 'a'\nwhy = ''\nfile = 'a/../b'\npattern = '(.)'\nmay = 'rise'\n",
         ] {
             assert!(Rules::parse(rules).is_err(), "{rules}");
         }

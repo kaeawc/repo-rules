@@ -203,6 +203,17 @@ fn a_file_git_does_not_track_is_not_a_ratchet_file() {
     assert!(err.contains("symlinks"), "{err}");
 }
 
+#[test]
+fn a_folder_in_the_wrong_case_is_not_a_new_file() {
+    // Where case doesn't count, `CI/codecov.yml` opens `ci/codecov.yml`, which the base has under another name.
+    let root =
+        repo("ratchet-case", &[("repo-rules.toml", &RATCHET.replace("codecov", "CI/codecov")), ("ci/codecov.yml", "  target: 80%\n")]);
+    commit(&root);
+    std::fs::write(root.join("ci/codecov.yml"), "  target: 10%\n").expect("write");
+    let (code, _, err) = repo_rules_err(&root, &["check", "--base", "HEAD"]);
+    assert_eq!(code, Some(2), "{err}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_symlink_is_not_a_ratchet_file_now_or_at_the_base() {

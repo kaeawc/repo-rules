@@ -164,6 +164,9 @@ fn tracked(root: &Path, scope: &Scope) -> anyhow::Result<Vec<String>> {
     // Looking for new files walks every folder git is asked about, so ask only about those the rules name.
     if !scope.under.iter().any(String::is_empty) {
         args.extend(scope.under.iter().map(String::as_str));
+        // A name at the top makes git walk down from there and print each name as the disk has it. Asked about one
+        // folder alone, it repeats what it was asked, and where case doesn't count `CI/x` passes for a new file.
+        args.push("repo-rules.toml");
     }
     let out = git(root, &args)?;
     let names = String::from_utf8(out).context("a file name isn't UTF-8")?;
