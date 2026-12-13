@@ -13,7 +13,7 @@ repo-rules: 2 rule(s), 2 problem(s)
 ## Install
 
 ```bash
-cargo binstall repo-rules    # a prebuilt binary
+cargo binstall --git https://github.com/kaeawc/repo-rules repo-rules    # a prebuilt binary
 ```
 
 Or unpack `repo-rules-<target>-v<version>.tar.gz` from the
