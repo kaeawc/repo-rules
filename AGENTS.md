@@ -7,7 +7,6 @@ Checks a repository's written rules without compiling anything.
 - `src/rules.rs`: the rules file and checking it. Files come in through a closure, so tests need no disk.
 - `src/main.rs`: commands; lists files with `git ls-files` and reads each at most once.
 - `repo-rules.toml`: this repository's own rules, checked by `tests/cli.rs`.
-- `ci-verdict.toml`: which CI steps a pull request may skip.
 - `.github/workflows/release.yml`: releases each new version in `Cargo.toml`.
 
 A new kind of rule must earn its place: it can't be said with `forbid` or `agree`, and ast-grep can't do it. Every

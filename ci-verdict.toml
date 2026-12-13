@@ -1,8 +1,0 @@
-# Which steps of the `policy` job a pull request needs (.github/workflows/ci.yml). In doubt, a step
-# runs, and on main it always does.
-full = [".github/**", "scripts/**"]
-nothing = ["**/*.md", "LICENSE-*", "src/**", "tests/**", "repo-rules.toml", "_typos.toml", "clippy.toml", "rustfmt.toml"]
-
-# A new advisory then shows up on main, not on a pull request that has nothing to do with it.
-[check.deny]
-paths = ["Cargo.toml", "Cargo.lock", "deny.toml", "rust-toolchain.toml"]
