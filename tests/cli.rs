@@ -143,19 +143,18 @@ fn an_inherited_git_dir_does_not_pick_the_repository() {
 }
 
 #[test]
-fn a_file_with_a_git_filter_is_compared_in_the_same_form() {
-    let root = repo(
-        "ratchet-filter",
-        &[("sub/repo-rules.toml", RATCHET), ("sub/codecov.yml", "  target: 80%\n"), (".gitattributes", "codecov.yml filter=pct\n")],
-    );
-    let config = |k: &str, v: &str| assert!(Command::new("git").args(["config", k, v]).current_dir(&root).status().expect("git").success());
-    config("filter.pct.clean", "sed 's/%/ percent/'");
-    config("filter.pct.smudge", "sed 's/ percent/%/'");
+fn a_file_behind_a_git_filter_is_an_error_not_new() {
+    // The filter isn't configured, as on a machine without Git LFS, and the same change drops the attribute.
+    let pointer = "version https://git-lfs.github.com/spec/v1\n";
+    let files = [("sub/repo-rules.toml", RATCHET), ("sub/codecov.yml", pointer), ("sub/.gitattributes", "codecov.yml filter=none-such\n")];
+    let root = repo("ratchet-filter", &files);
     commit(&root);
     let sub = root.join("sub");
     std::fs::write(sub.join("codecov.yml"), "  target: 10%\n").expect("write");
-    let (code, out, _) = repo_rules_err(&sub, &["check", "--base", "HEAD"]);
-    assert_eq!((code, out.as_str()), (Some(1), "codecov.yml:1: [coverage] `10` here, `80` at HEAD: coverage only goes up\n"));
+    std::fs::remove_file(sub.join(".gitattributes")).expect("rm");
+    let (code, _, err) = repo_rules_err(&sub, &["check", "--base", "HEAD"]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("git filter"), "{err}");
 }
 
 #[test]
@@ -185,6 +184,24 @@ fn a_symlink_is_not_a_ratchet_file_now_or_at_the_base() {
     std::fs::write(root.join("codecov.yml"), "  target: 1%\n").expect("write");
     let (code, _, err) = repo_rules_err(&root, &["check", "--base", "HEAD"]);
     assert_eq!(code, Some(2), "a symlink at the base: {err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_under_what_was_a_symlink_is_an_error_not_new() {
+    let root = repo("ratchet-parent", &[("real/repo-rules.toml", RATCHET), ("real/codecov.yml", "  target: 80%\n")]);
+    std::os::unix::fs::symlink("real", root.join("sub")).expect("symlink");
+    commit(&root);
+    let sub = root.join("sub");
+    std::fs::remove_file(&sub).expect("rm");
+    std::fs::rename(root.join("real"), &sub).expect("mv");
+    std::fs::write(sub.join("codecov.yml"), "  target: 10%\n").expect("write");
+    let (code, _, err) = repo_rules_err(&sub, &["check", "--base", "HEAD"]);
+    assert_eq!(code, Some(2), "the root itself: {err}");
+    let rules = RATCHET.replace("codecov.yml", "sub/codecov.yml");
+    std::fs::write(root.join("repo-rules.toml"), rules).expect("write");
+    let (code, _, err) = repo_rules_err(&root, &["check", "--base", "HEAD"]);
+    assert_eq!(code, Some(2), "a directory below the root: {err}");
 }
 
 #[test]

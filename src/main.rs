@@ -131,18 +131,25 @@ fn resolve(root: &Path, rev: &str) -> anyhow::Result<String> {
 }
 
 /// A file's text in a commit, or none if the commit doesn't have it. `path` is relative to `root`, which
-/// may be below the top of the repository. The text has git's filters applied, like the file on disk.
+/// may be below the top of the repository.
 fn show(root: &Path, sha: &str, path: &str) -> anyhow::Result<Option<String>> {
-    let entry = git(root, &["ls-tree", "-z", sha, "--", path])?;
-    let entry = String::from_utf8(entry).context("a file name isn't UTF-8")?;
-    let Some((info, _)) = entry.split_once('\t') else { return Ok(None) };
-    let mut info = info.split(' ');
-    let (mode, kind) = (info.next(), info.next());
-    // A symlink is a blob too, but its text is the target's name.
-    ensure!(kind == Some("blob") && mode != Some("120000"), "{path} at {sha} is not a file");
-    // `<commit>:./<path>` is relative to `root` and tells git which path's filters to apply.
-    let object = format!("{sha}:./{path}");
-    Ok(Some(String::from_utf8_lossy(&git(root, &["cat-file", "--filters", &object])?).into_owned()))
+    let prefix = String::from_utf8(git(root, &["rev-parse", "--show-prefix"])?).context("a directory name isn't UTF-8")?;
+    let full = format!("{}{path}", prefix.trim_end_matches('\n'));
+    // From the top down: behind a symlink or a submodule the file may have existed, so it isn't new.
+    for (end, _) in full.match_indices('/').chain([(full.len(), "")]) {
+        let (part, mode) = (&full[..end], if end == full.len() { "100" } else { "040000" });
+        let entry = git(root, &["ls-tree", "--full-tree", "-z", sha, "--", part])?;
+        if entry.is_empty() {
+            return Ok(None);
+        }
+        ensure!(entry.starts_with(mode.as_bytes()), "{part} at {sha} is a symlink, a submodule or the wrong kind of file");
+    }
+    // Git stores what a filter such as LFS made of the file, which needn't hold the number.
+    let attr = git(root, &["check-attr", "-z", "--source", sha, "filter", "--", path])?;
+    let filter = attr.split(|&b| b == 0).nth(2).context("git check-attr said nothing")?;
+    ensure!(matches!(filter, b"unspecified" | b"unset"), "{full} at {sha} goes through a git filter, so it can't be compared");
+    let text = git(root, &["cat-file", "blob", &format!("{sha}:{full}")])?;
+    Ok(Some(String::from_utf8_lossy(&text).into_owned()))
 }
 
 /// Files git tracks, and new ones it doesn't ignore, so a rule also holds before `git add`.

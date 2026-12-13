@@ -67,7 +67,7 @@ A `ratchet` without `--base` is an error, and the tool never fetches. A bad `--b
 If the file, or the number in it, isn't in the base, the rule holds and a note on stderr says nothing was compared.
 So changing the pattern or the file in the same commit as the number escapes the check; the note is the only sign.
 A `ratchet`'s file must be one git tracks or would add, so a symlink or an ignored file is an error, and so is a
-base that has a symlink or a directory where the file is now. A brand new file counts, and holds with the note.
+base that has a symlink, a submodule or a directory in its place. A brand new file counts, and holds with the note.
 An `allow` entry lets through exactly one move, `from` to `to`, and is a problem once the number is not `to` any
 more. Numbers may be written as integers or floats.
 
@@ -84,8 +84,8 @@ values are gone is an error.
 
 ## Limits
 
-- `--base` reads the file with git's filters applied (such as Git LFS's smudge), so a filter that needs a program
-  or the network can fail the check; the tool itself never fetches (`GIT_NO_LAZY_FETCH`).
+- A `ratchet` can't compare a file that goes through a git filter, such as Git LFS: that is exit 2. It needs git
+  2.40 or newer.
 - It reads text, not Rust: a match in a comment or a string counts.
 - For rules about the shape of code, use [ast-grep](https://ast-grep.github.io).
 
