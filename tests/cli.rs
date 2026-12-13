@@ -47,6 +47,39 @@ fn new_files_count_and_ignored_ones_do_not() {
 }
 
 #[test]
+fn naming_a_folder_finds_what_looking_everywhere_finds() {
+    // Git is asked only about the folders a rule names. That must not bring back an ignored file or miss a new one.
+    let rules = |glob: &str| RULES.replace("**/*.rs", glob);
+    let todo = "// TODO\n";
+    let files = [
+        ("repo-rules.toml", ""),
+        (".gitignore", "/gen\n*.tmp.rs\n"),
+        ("gen/out/a.rs", todo),
+        ("src/old/a.rs", todo),
+        ("src/old/b.tmp.rs", todo),
+        ("other/a.rs", todo),
+    ];
+    let root = repo("folders", &files);
+    commit(&root);
+    std::fs::write(root.join("src/old/new.rs"), todo).expect("write");
+    let check = |glob: &str| {
+        std::fs::write(root.join("repo-rules.toml"), rules(glob)).expect("write");
+        repo_rules(&root, &["check"])
+    };
+    let src = "src/old/a.rs:1: [todo] file an issue\nsrc/old/new.rs:1: [todo] file an issue\n";
+    let lines = |text: &str| text.lines().map(str::to_owned).collect::<std::collections::BTreeSet<_>>();
+    let everywhere = check("**/*.rs");
+    assert_eq!((everywhere.0, lines(&everywhere.1)), (Some(1), lines(&format!("other/a.rs:1: [todo] file an issue\n{src}"))));
+    for glob in ["src/**/*.rs", "src/old/*.rs"] {
+        let got = check(glob);
+        assert_eq!((got.0, lines(&got.1)), (Some(1), lines(src)), "{glob}");
+    }
+    for ignored in ["gen/**/*.rs", "gen/out/a.rs", "src/old/b.tmp.rs"] {
+        assert_eq!(check(ignored), (Some(2), String::new()), "{ignored} is ignored, so the rule has no file");
+    }
+}
+
+#[test]
 fn what_cannot_be_checked_is_not_a_pass() {
     let root = repo("unknown", &[("repo-rules.toml", RULES), ("a.rs", "")]);
     assert_eq!(repo_rules(&root, &["check", "--rule", "no-such-rule"]).0, Some(2));
@@ -168,6 +201,17 @@ fn a_file_git_does_not_track_is_not_a_ratchet_file() {
     let (code, _, err) = repo_rules_err(&root, &["check", "--base", "HEAD"]);
     assert_eq!(code, Some(2), "{err}");
     assert!(err.contains("symlinks"), "{err}");
+}
+
+#[test]
+fn a_folder_in_the_wrong_case_is_not_a_new_file() {
+    // Where case doesn't count, `CI/codecov.yml` opens `ci/codecov.yml`, which the base has under another name.
+    let root =
+        repo("ratchet-case", &[("repo-rules.toml", &RATCHET.replace("codecov", "CI/codecov")), ("ci/codecov.yml", "  target: 80%\n")]);
+    commit(&root);
+    std::fs::write(root.join("ci/codecov.yml"), "  target: 10%\n").expect("write");
+    let (code, _, err) = repo_rules_err(&root, &["check", "--base", "HEAD"]);
+    assert_eq!(code, Some(2), "{err}");
 }
 
 #[cfg(unix)]

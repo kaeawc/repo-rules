@@ -109,6 +109,21 @@ pub(crate) struct Base<'a> {
     pub(crate) read: &'a mut (dyn FnMut(&str) -> anyhow::Result<Option<String>> + 'a),
 }
 
+/// Which files some rules look at, so that nobody lists or stats the rest of the repository.
+#[derive(Default)]
+pub(crate) struct Scope {
+    /// Every file in scope is one of these or below one. An empty path is the whole repository.
+    pub(crate) under: Vec<String>,
+    globs: Vec<GlobSet>,
+    files: Vec<String>,
+}
+
+impl Scope {
+    pub(crate) fn has(&self, path: &str) -> bool {
+        self.globs.iter().any(|g| g.is_match(path)) || self.files.iter().any(|f| f == path)
+    }
+}
+
 /// What a check found. Notes aren't problems: they say what was not compared.
 #[derive(Default)]
 pub(crate) struct Checked {
@@ -130,8 +145,12 @@ impl Rules {
         if let Some([id, _]) = ids.windows(2).find(|w| w[0] == w[1]) {
             bail!("two rules are called `{id}`");
         }
+        let files = rules.forbid.iter().flat_map(|r| r.files.iter().map(|f| (&r.id, f)));
+        for (id, file) in files.chain(rules.ratchet.iter().map(|r| (&r.id, &r.file))) {
+            ensure!(!file.split('/').any(|part| part == ".."), "{id}: `{file}` leads out of the folder being checked");
+        }
         for a in &rules.agree {
-            ensure!(a.at.len() > 1, "{}: needs two or more places to compare", a.id);
+            ensure!(!a.at.is_empty(), "{}: needs a place to look in", a.id);
         }
         Ok(rules)
     }
@@ -144,7 +163,23 @@ impl Rules {
         forbid.chain(agree).chain(ratchet)
     }
 
-    /// Checks the rules named in `only` (all of them if empty).
+    /// The files the rules named in `only` (all of them if empty) ask git about.
+    pub(crate) fn scope(&self, only: &[String]) -> anyhow::Result<Scope> {
+        let on = |id: &String| only.is_empty() || only.contains(id);
+        let mut scope = Scope::default();
+        for r in self.forbid.iter().filter(|r| on(&r.id)) {
+            scope.globs.push(globs(&r.files).with_context(|| format!("rule `{}`", r.id))?);
+            scope.under.extend(r.files.iter().map(|glob| folder(glob)));
+        }
+        // `agree` reads its files by name, so it has nothing to ask.
+        for r in self.ratchet.iter().filter(|r| on(&r.id)) {
+            scope.files.push(r.file.clone());
+            scope.under.push(r.file.clone());
+        }
+        Ok(scope)
+    }
+
+    /// Checks the rules named in `only` (all of them if empty). `paths` are the files in their `scope`.
     pub(crate) fn check(
         &self,
         only: &[String],
@@ -225,25 +260,29 @@ impl Forbid {
 impl Agree {
     fn check(&self, read: &mut Read<'_>, problems: &mut Vec<Problem>) -> anyhow::Result<()> {
         let mut first: Option<(String, String)> = None;
+        let mut values = 0;
         for place in &self.at {
             let pattern = one_group(&place.pattern)?;
             let mut found = false;
             for (n, line) in (1..).zip(read(&place.file)?.lines()) {
-                let Some(value) = pattern.captures(line).and_then(|c| c.get(1)) else { continue };
-                found = true;
-                let (value, at) = (value.as_str(), format!("{}:{n}", place.file));
-                match &first {
-                    None => first = Some((value.to_owned(), at)),
-                    Some((want, _)) if want == value => {}
-                    Some((want, from)) => problems.push(Problem {
-                        at,
-                        id: self.id.clone(),
-                        message: format!("`{value}` here, `{want}` at {from}: {}", self.why),
-                    }),
+                for value in pattern.captures_iter(line).filter_map(|c| c.get(1)) {
+                    found = true;
+                    values += 1;
+                    let (value, at) = (value.as_str(), format!("{}:{n}", place.file));
+                    match &first {
+                        None => first = Some((value.to_owned(), at)),
+                        Some((want, _)) if want == value => {}
+                        Some((want, from)) => problems.push(Problem {
+                            at,
+                            id: self.id.clone(),
+                            message: format!("`{value}` here, `{want}` at {from}: {}", self.why),
+                        }),
+                    }
                 }
             }
             ensure!(found, "`{}` matches nothing in {}", place.pattern, place.file);
         }
+        ensure!(values > 1, "found one value, so there is nothing to compare it with");
         Ok(())
     }
 }
@@ -310,6 +349,12 @@ fn one_group(pattern: &str) -> anyhow::Result<Regex> {
     let regex = Regex::new(pattern)?;
     ensure!(regex.captures_len() == 2, "`{pattern}` needs exactly one group");
     Ok(regex)
+}
+
+/// The part of a glob before its first wildcard, in whole path components: a folder, or the file itself.
+fn folder(glob: &str) -> String {
+    let literal = glob.split('/').take_while(|part| !part.contains(['*', '?', '[', ']', '{', '}', '\\']));
+    literal.collect::<Vec<_>>().join("/")
 }
 
 /// `*` stops at `/`; `**` doesn't.
@@ -393,6 +438,43 @@ mod tests {
     }
 
     #[test]
+    fn one_pattern_can_find_every_value() {
+        let rules = "[[agree]]\nid = 'rev'\nwhy = 'bump them together'\nat = [{ file = 'a.toml', pattern = 'rev = \"(\\w+)\"' }]\n";
+        assert_eq!(check(rules, &[("a.toml", "x = { rev = \"a1\" }\ny = { rev = \"a1\" }")]).unwrap(), [""; 0]);
+        let got = check(rules, &[("a.toml", "x = { rev = \"a1\" }\ny = { rev = \"b2\" }")]).unwrap();
+        assert_eq!(got, ["a.toml:2: [rev] `b2` here, `a1` at a.toml:1: bump them together"]);
+        let got = check(rules, &[("a.toml", "x = { rev = \"a1\" }, y = { rev = \"b2\" }")]).unwrap();
+        assert_eq!(got, ["a.toml:1: [rev] `b2` here, `a1` at a.toml:1: bump them together"], "two on one line");
+        assert!(check(rules, &[("a.toml", "x = { rev = \"a1\" }")]).is_err(), "one value agrees with itself forever");
+    }
+
+    #[test]
+    fn a_scope_is_no_wider_than_its_rules() {
+        for (glob, want) in [
+            ("src/**/*.rs", "src"),
+            ("crates/*/src/a.rs", "crates"),
+            ("a/b{c,d}/e", "a"),
+            ("a/[b]/c", "a"),
+            (r"a/\*/c", "a"),
+            ("Cargo.toml", "Cargo.toml"),
+            (".github/workflows/ci.yml", ".github/workflows/ci.yml"),
+            ("**/*.rs", ""),
+            ("{apps,crates}/**", ""),
+        ] {
+            assert_eq!(folder(glob), want, "{glob}");
+        }
+        let rules = Rules::parse(&format!(
+            "{NO_SLEEP}[[agree]]\nid = 'b'\nwhy = ''\nat = [{{ file = 'x', pattern = '(.)' }}]\n\
+            [[ratchet]]\nid = 'c'\nwhy = ''\nfile = '[c].yml'\npattern = '(.)'\nmay = 'rise'\n"
+        ))
+        .unwrap();
+        let only = |id: &str| rules.scope(&[id.to_owned()]).unwrap();
+        assert!(only("b").under.is_empty(), "`agree` asks nothing");
+        assert!(only("c").has("[c].yml") && !only("c").has("c.yml"), "a ratchet's file is a name, not a glob");
+        assert_eq!(rules.scope(&[]).unwrap().under.len(), only(rules.list().next().unwrap().0).under.len() + 1);
+    }
+
+    #[test]
     fn a_number_may_only_move_one_way() {
         let was: Option<&[(&str, &str)]> = Some(&[("f", "x\ntarget: 80%")]);
         assert_eq!(ratchet("", "target: 80%", was).unwrap(), (vec![], 0), "unchanged");
@@ -466,9 +548,11 @@ mod tests {
         for rules in [
             "",
             "[[forbid]]\nid = 'a'\n",
-            "[[agree]]\nid = 'a'\nwhy = ''\nat = [{ file = 'a', pattern = '(.)' }]",
+            "[[agree]]\nid = 'a'\nwhy = ''\nat = []",
             &format!("{NO_SLEEP}{NO_SLEEP}"),
             &format!("{NO_SLEEP}typo = 1"),
+            &NO_SLEEP.replace("src/", "../src/"),
+            "[[ratchet]]\nid = 'a'\nwhy = ''\nfile = 'a/../b'\npattern = '(.)'\nmay = 'rise'\n",
         ] {
             assert!(Rules::parse(rules).is_err(), "{rules}");
         }

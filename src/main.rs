@@ -9,7 +9,7 @@ use std::process::{Command, ExitCode};
 use anyhow::{Context, bail, ensure};
 use clap::{Parser, Subcommand};
 
-use rules::{Base, Rules};
+use rules::{Base, Rules, Scope};
 
 #[derive(Parser)]
 #[command(name = "repo-rules", version, about, after_help = "Exit codes: 0 clean, 1 a rule is broken, 2 can't check.")]
@@ -68,7 +68,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     }
     // A bad `--base` is an error even when no rule uses it.
     let sha = base_rev.as_deref().map(|rev| resolve(&cli.root, rev)).transpose()?;
-    let paths = tracked(&cli.root)?;
+    let paths = tracked(&cli.root, &rules.scope(&only)?)?;
     let mut read = BTreeMap::new();
     let mut at_base = BTreeMap::new();
     let mut read_at_base = |path: &str| {
@@ -155,11 +155,22 @@ fn show(root: &Path, sha: &str, path: &str) -> anyhow::Result<Option<String>> {
     Ok(Some(String::from_utf8_lossy(&text).into_owned()))
 }
 
-/// Files git tracks, and new ones it doesn't ignore, so a rule also holds before `git add`.
-fn tracked(root: &Path) -> anyhow::Result<Vec<String>> {
-    let out = git(root, &["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate"])?;
+/// The files in scope that git tracks, and new ones it doesn't ignore, so a rule also holds before `git add`.
+fn tracked(root: &Path, scope: &Scope) -> anyhow::Result<Vec<String>> {
+    if scope.under.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut args = vec!["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate", "--"];
+    // Looking for new files walks every folder git is asked about, so ask only about those the rules name.
+    if !scope.under.iter().any(String::is_empty) {
+        args.extend(scope.under.iter().map(String::as_str));
+        // A name at the top makes git walk down from there and print each name as the disk has it. Asked about one
+        // folder alone, it repeats what it was asked, and where case doesn't count `CI/x` passes for a new file.
+        args.push("repo-rules.toml");
+    }
+    let out = git(root, &args)?;
     let names = String::from_utf8(out).context("a file name isn't UTF-8")?;
     // A deleted file stays listed until the deletion is staged; a symlink is checked at its target.
     let is_file = |p: &&str| root.join(p).symlink_metadata().is_ok_and(|m| m.is_file());
-    Ok(names.split_terminator('\0').filter(is_file).map(str::to_owned).collect())
+    Ok(names.split_terminator('\0').filter(|p| scope.has(p)).filter(is_file).map(str::to_owned).collect())
 }
