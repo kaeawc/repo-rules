@@ -26,6 +26,8 @@ struct Forbid {
     why: String,
     files: Vec<String>,
     pattern: String,
+    /// A line that also matches this is fine.
+    unless: Option<String>,
     #[serde(default)]
     allow: Vec<Allow>,
 }
@@ -178,6 +180,8 @@ impl Forbid {
         let files = globs(&self.files)?;
         let allow = globs(self.allow.iter().map(|a| &a.files))?;
         let pattern = Regex::new(&self.pattern)?;
+        let unless = self.unless.as_deref().map(Regex::new).transpose()?;
+        let mut excused = false;
         let mut used = vec![false; self.allow.len()];
         let mut looked = false;
         for path in paths.iter().filter(|p| files.is_match(p)) {
@@ -185,6 +189,10 @@ impl Forbid {
             let allowed = allow.matches(path);
             for (n, line) in (1..).zip(read(path)?.lines()) {
                 if !pattern.is_match(line) {
+                    continue;
+                }
+                if unless.as_ref().is_some_and(|u| u.is_match(line)) {
+                    excused = true;
                     continue;
                 }
                 for &i in &allowed {
@@ -197,6 +205,13 @@ impl Forbid {
         }
         // A rule that looks at nothing would pass forever.
         ensure!(looked, "`files` matches no file");
+        if let Some(unless) = self.unless.as_ref().filter(|_| !excused) {
+            problems.push(Problem {
+                at: format!("unless `{unless}`"),
+                id: self.id.clone(),
+                message: "no line needs this exception any more; delete it, or fix `pattern` if it should match".to_owned(),
+            });
+        }
         for (a, _) in self.allow.iter().zip(used).filter(|(_, used)| !used) {
             problems.push(Problem {
                 at: format!("allow `{}`", a.files),
@@ -347,6 +362,21 @@ mod tests {
         assert_eq!(check(&rules, &[("src/clock.rs", "sleep(1)")]).unwrap(), [""; 0]);
         let got = check(&rules, &[("src/clock.rs", "fn f() {}")]).unwrap();
         assert_eq!(got, ["allow `src/clock.rs`: [sleep] nothing there needs this exception any more; delete it (the one clock)"]);
+    }
+
+    #[test]
+    fn a_line_can_excuse_itself_and_that_goes_stale_too() {
+        let rules = "[[forbid]]\nid = 'pin'\nwhy = 'pin it'\nfiles = ['*.toml']\npattern = 'path = '\nunless = 'version = \"='\n";
+        let pinned = "a = { path = 'a', version = \"=1\" }";
+        assert_eq!(check(rules, &[("a.toml", pinned)]).unwrap(), [""; 0]);
+        let got = check(rules, &[("a.toml", pinned), ("b.toml", "version = \"=1\"\nb = { path = 'b' }")]).unwrap();
+        assert_eq!(got, ["b.toml:2: [pin] pin it"], "the exception must be on the same line");
+        let stale = "unless `version = \"=`: [pin] no line needs this exception any more; delete it, or fix `pattern` if it should match";
+        assert_eq!(check(rules, &[("a.toml", "version = \"=1\"")]).unwrap(), [stale]);
+        // A line that excuses itself doesn't need an `allow` entry as well.
+        let both = format!("{rules}allow = [{{ files = 'a.toml', why = 'old' }}]\n");
+        assert_eq!(check(&both, &[("a.toml", pinned)]).unwrap().len(), 1);
+        assert!(check(&rules.replace("version = ", "("), &[("a.toml", pinned)]).is_err(), "a bad pattern");
     }
 
     #[test]

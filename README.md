@@ -39,6 +39,13 @@ files = ["src/**/*.rs"]
 pattern = 'thread::sleep\('
 allow = [{ files = "src/clock.rs", why = "the one place that sleeps" }]
 
+[[forbid]]
+id = "pinned-actions"
+why = "pin actions to a full commit SHA"
+files = [".github/workflows/*.yml"]
+pattern = '\buses: '
+unless = 'uses: (?:[^@\s]+@[0-9a-f]{40}\b|\./)'            # fine if the same line also matches this
+
 [[agree]]
 id = "msrv"
 why = "clippy must lint for the Rust version we promise"
@@ -75,8 +82,8 @@ base that has a symlink, a submodule or a directory in its place. A brand new fi
 An `allow` entry lets through exactly one move, `from` to `to`, and is a problem once the number is not `to` any
 more. Numbers may be written as integers or floats.
 
-A rule can't go quietly out of date. An exception nothing needs any more is a problem, and a rule whose files or
-values are gone is an error.
+A rule can't go quietly out of date. An exception (`allow` or `unless`) nothing needs any more is a problem, and a
+rule whose files or values are gone is an error.
 
 ## Exit codes
 
