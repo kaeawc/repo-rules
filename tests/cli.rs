@@ -65,6 +65,17 @@ fn forbid_and_agree_need_no_base() {
 }
 
 #[test]
+fn a_limit_counts_the_bytes_on_disk() {
+    let rules = "[[limit]]\nid = 'size'\nwhy = 'small'\nfiles = ['a.bin']\nmax_bytes = 4\n";
+    let root = repo("limit-bytes", &[("repo-rules.toml", rules)]);
+    // Not UTF-8: read as text, each of these bytes would count as three.
+    std::fs::write(root.join("a.bin"), [0xff; 4]).expect("write");
+    assert_eq!(repo_rules(&root, &["check"]), (Some(0), String::new()));
+    std::fs::write(root.join("a.bin"), [0xff; 5]).expect("write");
+    assert_eq!(repo_rules(&root, &["check"]), (Some(1), "a.bin: [size] 5 bytes, 1 over the limit of 4: small\n".into()));
+}
+
+#[test]
 fn a_ratchet_needs_a_base_that_is_a_commit() {
     let root = repo("ratchet-base", &[("repo-rules.toml", RATCHET), ("codecov.yml", "  target: 80%\n")]);
     commit(&root);

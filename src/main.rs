@@ -90,6 +90,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
             Ok(read[path].clone())
         },
+        &mut |path| Ok(std::fs::metadata(cli.root.join(path)).with_context(|| format!("read {path}"))?.len()),
         base,
     )?;
     for p in &found.problems {

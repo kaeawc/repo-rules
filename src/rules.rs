@@ -58,14 +58,14 @@ struct Place {
     pattern: String,
 }
 
-/// A size no matching file may go over.
+/// A size, in bytes on disk, no matching file may go over.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Limit {
     id: String,
     why: String,
     files: Vec<String>,
-    max_bytes: usize,
+    max_bytes: u64,
 }
 
 /// A number that may only move one way since the base commit.
@@ -113,6 +113,8 @@ impl fmt::Display for Problem {
 }
 
 type Read<'a> = dyn FnMut(&str) -> anyhow::Result<String> + 'a;
+/// A file's size on disk. The text `Read` gives can differ: bytes that aren't UTF-8 are replaced.
+type Size<'a> = dyn FnMut(&str) -> anyhow::Result<u64> + 'a;
 
 /// The commit to compare with. The reader gives `None` for a file that isn't there.
 pub(crate) struct Base<'a> {
@@ -163,6 +165,7 @@ impl Rules {
         only: &[String],
         paths: &[String],
         read: &mut Read<'_>,
+        size: &mut Size<'_>,
         mut base: Option<Base<'_>>,
     ) -> anyhow::Result<Checked> {
         let on = |id: &String| only.is_empty() || only.contains(id);
@@ -174,7 +177,7 @@ impl Rules {
             r.check(read, &mut out.problems).with_context(|| format!("rule `{}`", r.id))?;
         }
         for r in self.limit.iter().filter(|r| on(&r.id)) {
-            r.check(paths, read, &mut out.problems).with_context(|| format!("rule `{}`", r.id))?;
+            r.check(paths, size, &mut out.problems).with_context(|| format!("rule `{}`", r.id))?;
         }
         for r in self.ratchet.iter().filter(|r| on(&r.id)) {
             let base = need(&mut base).with_context(|| format!("rule `{}`", r.id))?;
@@ -265,12 +268,18 @@ impl Agree {
 }
 
 impl Limit {
-    fn check(&self, paths: &[String], read: &mut Read<'_>, problems: &mut Vec<Problem>) -> anyhow::Result<()> {
+    fn check(&self, paths: &[String], size: &mut Size<'_>, problems: &mut Vec<Problem>) -> anyhow::Result<()> {
         let files = globs(&self.files)?;
-        let mut looked = false;
-        for path in paths.iter().filter(|p| files.is_match(p)) {
-            looked = true;
-            let size = read(path)?.len();
+        let mut used = vec![false; self.files.len()];
+        for path in paths {
+            let matched = files.matches(path);
+            if matched.is_empty() {
+                continue;
+            }
+            for i in matched {
+                used[i] = true;
+            }
+            let size = size(path)?;
             if size > self.max_bytes {
                 problems.push(Problem {
                     at: path.clone(),
@@ -279,7 +288,11 @@ impl Limit {
                 });
             }
         }
-        ensure!(looked, "`files` matches no file");
+        // Files are usually named one by one here, so each name must still be a file.
+        ensure!(!used.is_empty(), "`files` is empty");
+        if let Some((gone, _)) = self.files.iter().zip(used).find(|(_, used)| !used) {
+            bail!("`{gone}` in `files` matches no file");
+        }
         Ok(())
     }
 }
@@ -369,7 +382,8 @@ mod tests {
         };
         let mut at_base = |path: &str| Ok(base.and_then(|b| b.iter().find(|(p, _)| *p == path)).map(|f| f.1.to_owned()));
         let base = base.map(|_| Base { rev: "abc123", read: &mut at_base });
-        Rules::parse(rules)?.check(&[], &paths, &mut read, base)
+        let mut size = |path: &str| Ok(files.iter().find(|(p, _)| *p == path).with_context(|| format!("no {path}"))?.1.len() as u64);
+        Rules::parse(rules)?.check(&[], &paths, &mut read, &mut size, base)
     }
 
     fn check(rules: &str, files: &[(&str, &str)]) -> anyhow::Result<Vec<String>> {
@@ -435,6 +449,10 @@ mod tests {
         let got = check(rules, &[("AGENTS.md", "abcd"), ("web/AGENTS.md", "ab\nc\u{e9}d")]).unwrap();
         assert_eq!(got, ["web/AGENTS.md: [size] 7 bytes, 3 over the limit of 4: read on every turn"]);
         assert!(check(rules, &[("README.md", "")]).is_err(), "no file matches");
+        let two = rules.replace("['**/AGENTS.md']", "['**/AGENTS.md', 'GONE.md']");
+        let err = check(&two, &[("AGENTS.md", "")]).unwrap_err();
+        assert_eq!(format!("{err:#}"), "rule `size`: `GONE.md` in `files` matches no file");
+        assert!(check(&rules.replace("'**/AGENTS.md'", ""), &[("AGENTS.md", "")]).is_err(), "no files named");
         assert!(Rules::parse(&rules.replace("= 4", "= -1")).is_err());
     }
 
@@ -485,7 +503,7 @@ mod tests {
         let mut read = |_: &str| Ok("80%".to_owned());
         let mut at_base = |_: &str| Ok(None);
         let base = Some(Base { rev: "abc123", read: &mut at_base });
-        let err = rules.check(&[], &[], &mut read, base).err().expect("an error");
+        let err = rules.check(&[], &[], &mut read, &mut |_| Ok(0), base).err().expect("an error");
         assert!(format!("{err:#}").contains("symlinks"), "{err:#}");
     }
 

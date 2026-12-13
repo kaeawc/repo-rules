@@ -89,7 +89,8 @@ An `allow` entry lets through exactly one move, `from` to `to`, and is a problem
 more. Numbers may be written as integers or floats.
 
 A rule can't go quietly out of date. An `allow` entry nothing needs any more is a problem, and a rule whose files or
-values are gone is an error. If nothing matches the `pattern` of a rule with `unless`, the rule holds and a note says so.
+values are gone is an error. In a `limit`, every entry of `files` must match a file. If nothing matches the
+`pattern` of a rule with `unless`, the rule holds and a note says so.
 
 ## Exit codes
 
@@ -103,6 +104,7 @@ values are gone is an error. If nothing matches the `pattern` of a rule with `un
 
 - A `ratchet` can't compare a file that went through a git filter at the base, such as Git LFS: that is exit 2. It
   needs git 2.40 or newer.
+- A `limit` measures the file as checked out, so a Git LFS file that wasn't fetched counts as its small pointer.
 - It reads text, not Rust: a match in a comment or a string counts.
 - For rules about the shape of code, use [ast-grep](https://ast-grep.github.io).
 
