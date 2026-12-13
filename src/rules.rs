@@ -160,6 +160,13 @@ impl Rules {
         }
         for r in self.ratchet.iter().filter(|r| on(&r.id)) {
             let base = need(&mut base).with_context(|| format!("rule `{}`", r.id))?;
+            // The base is read from git, so the file must be one git lists: not ignored, not a symlink.
+            ensure!(
+                paths.contains(&r.file),
+                "rule `{}`: {} is not a file git tracks or would add (symlinks and ignored files don't count)",
+                r.id,
+                r.file
+            );
             r.check(read, base, &mut out).with_context(|| format!("rule `{}`", r.id))?;
         }
         Ok(out)
@@ -264,18 +271,20 @@ impl Ratchet {
 }
 
 /// The one number the pattern finds in `text`, with its line and as written; none if it finds nothing.
+/// Several matches are an error, even on one line.
 fn number(pattern: &Regex, file: &str, text: &str) -> anyhow::Result<Option<(usize, String, f64)>> {
     let mut found = Vec::new();
     for (n, line) in (1..).zip(text.lines()) {
-        let Some(value) = pattern.captures(line).and_then(|c| c.get(1)) else { continue };
-        let number = value.as_str().parse::<f64>().ok().filter(|n| n.is_finite());
-        found.push((
-            n,
-            value.as_str().to_owned(),
-            number.with_context(|| format!("`{}` at {file}:{n} isn't a finite number", value.as_str()))?,
-        ));
+        for value in pattern.captures_iter(line).filter_map(|c| c.get(1)) {
+            let number = value.as_str().parse::<f64>().ok().filter(|n| n.is_finite());
+            found.push((
+                n,
+                value.as_str().to_owned(),
+                number.with_context(|| format!("`{}` at {file}:{n} isn't a finite number", value.as_str()))?,
+            ));
+        }
     }
-    ensure!(found.len() < 2, "`{}` matches {} lines of {file}, not one", pattern.as_str(), found.len());
+    ensure!(found.len() < 2, "`{}` matches {} times in {file}, not once", pattern.as_str(), found.len());
     Ok(found.pop())
 }
 
@@ -381,6 +390,25 @@ mod tests {
     fn nothing_to_compare_with_holds_but_says_so() {
         assert_eq!(ratchet("", "target: 1%", Some(&[])).unwrap(), (vec![], 1), "no file at the base");
         assert_eq!(ratchet("", "target: 1%", Some(&[("f", "nothing")])).unwrap(), (vec![], 1), "no number at the base");
+    }
+
+    #[test]
+    fn several_matches_are_an_error_even_on_one_line() {
+        let was: Option<&[(&str, &str)]> = Some(&[("f", "target: 80%")]);
+        assert!(ratchet("", "target: 80%", was).is_ok());
+        let both = "[[ratchet]]\nid = 'a'\nwhy = ''\nfile = 'f'\npattern = '(\\d+)%'\nmay = 'rise'\n";
+        assert!(run(both, &[("f", "80% 90%")], Some(&[("f", "80%")])).is_err(), "two now, on one line");
+        assert!(run(both, &[("f", "80%")], Some(&[("f", "80% 90%")])).is_err(), "two at the base, on one line");
+    }
+
+    #[test]
+    fn a_ratchet_file_must_be_one_git_tracks() {
+        let rules = Rules::parse("[[ratchet]]\nid = 'a'\nwhy = ''\nfile = 'f'\npattern = '(\\d+)%'\nmay = 'rise'\n").unwrap();
+        let mut read = |_: &str| Ok("80%".to_owned());
+        let mut at_base = |_: &str| Ok(None);
+        let base = Some(Base { rev: "abc123", read: &mut at_base });
+        let err = rules.check(&[], &[], &mut read, base).err().expect("an error");
+        assert!(format!("{err:#}").contains("symlinks"), "{err:#}");
     }
 
     #[test]

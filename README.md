@@ -47,7 +47,7 @@ at = [
 id = "coverage"
 why = "coverage only goes up"
 file = "codecov.yml"
-pattern = '^\s*target: (\d+(?:\.\d+)?)%'   # exactly one group, matching exactly one line
+pattern = '^\s*target: (\d+(?:\.\d+)?)%'   # exactly one group, matching exactly once
 may = "rise"                                # or "fall"
 allow = [{ from = 80, to = 78, why = "dropped generated code" }]
 ```
@@ -66,6 +66,8 @@ A `ratchet` without `--base` is an error, and the tool never fetches. A bad `--b
 
 If the file, or the number in it, isn't in the base, the rule holds and a note on stderr says nothing was compared.
 So changing the pattern or the file in the same commit as the number escapes the check; the note is the only sign.
+A `ratchet`'s file must be one git tracks or would add, so a symlink or an ignored file is an error, and so is a
+base that has a symlink or a directory where the file is now. A brand new file counts, and holds with the note.
 An `allow` entry lets through exactly one move, `from` to `to`, and is a problem once the number is not `to` any
 more. Numbers may be written as integers or floats.
 
@@ -78,10 +80,12 @@ values are gone is an error.
 | --- | --- |
 | 0 | Every rule holds (a note on stderr says what a `ratchet` had nothing to compare) |
 | 1 | A rule is broken, or an exception is out of date, or a number moved the wrong way |
-| 2 | Can't check: a bad rules file, an unknown rule, a missing file, a `ratchet` without `--base`, a `--base` that isn't a commit here, a number that is missing, not a number, or on several lines |
+| 2 | Can't check: a bad rules file, an unknown rule, a missing file, a `ratchet` without `--base`, a `--base` that isn't a commit here, a `ratchet` file that is a symlink or that git ignores, a number that is missing, not a number, or matched more than once |
 
 ## Limits
 
+- `--base` reads the file with git's filters applied (such as Git LFS's smudge), so a filter that needs a program
+  or the network can fail the check; the tool itself never fetches (`GIT_NO_LAZY_FETCH`).
 - It reads text, not Rust: a match in a comment or a string counts.
 - For rules about the shape of code, use [ast-grep](https://ast-grep.github.io).
 

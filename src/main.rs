@@ -105,7 +105,19 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
 
 /// Runs git in `root` and returns what it printed.
 fn git(root: &Path, args: &[&str]) -> anyhow::Result<Vec<u8>> {
-    let out = Command::new("git").arg("-C").arg(root).args(args).output().context("start git")?;
+    // `-C` alone says which repository. A git hook exports GIT_DIR and friends, which would override it and
+    // read another repository's files. GIT_NO_LAZY_FETCH keeps a partial clone from fetching: the tool never does.
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .output()
+        .context("start git")?;
     ensure!(out.status.success(), "git {}: {}", args[0], String::from_utf8_lossy(&out.stderr).trim());
     Ok(out.stdout)
 }
@@ -119,15 +131,18 @@ fn resolve(root: &Path, rev: &str) -> anyhow::Result<String> {
 }
 
 /// A file's text in a commit, or none if the commit doesn't have it. `path` is relative to `root`, which
-/// may be below the top of the repository.
+/// may be below the top of the repository. The text has git's filters applied, like the file on disk.
 fn show(root: &Path, sha: &str, path: &str) -> anyhow::Result<Option<String>> {
     let entry = git(root, &["ls-tree", "-z", sha, "--", path])?;
     let entry = String::from_utf8(entry).context("a file name isn't UTF-8")?;
     let Some((info, _)) = entry.split_once('\t') else { return Ok(None) };
     let mut info = info.split(' ');
-    let (kind, id) = (info.nth(1), info.next());
-    let (Some("blob"), Some(id)) = (kind, id) else { bail!("{path} at {sha} is not a file") };
-    Ok(Some(String::from_utf8_lossy(&git(root, &["cat-file", "blob", id])?).into_owned()))
+    let (mode, kind) = (info.next(), info.next());
+    // A symlink is a blob too, but its text is the target's name.
+    ensure!(kind == Some("blob") && mode != Some("120000"), "{path} at {sha} is not a file");
+    // `<commit>:./<path>` is relative to `root` and tells git which path's filters to apply.
+    let object = format!("{sha}:./{path}");
+    Ok(Some(String::from_utf8_lossy(&git(root, &["cat-file", "--filters", &object])?).into_owned()))
 }
 
 /// Files git tracks, and new ones it doesn't ignore, so a rule also holds before `git add`.

@@ -114,6 +114,89 @@ fn the_base_is_read_relative_to_a_root_below_the_repository() {
     assert_eq!((code, out.as_str()), (Some(1), "codecov.yml:1: [coverage] `79` here, `80` at HEAD: coverage only goes up\n"));
 }
 
+/// A repository with a committed `codecov.yml` of 80% and its ratchet.
+fn ratchet_repo(name: &str) -> PathBuf {
+    let root = repo(name, &[("repo-rules.toml", RATCHET), ("codecov.yml", "  target: 80%\n")]);
+    commit(&root);
+    root
+}
+
+#[test]
+fn an_inherited_git_dir_does_not_pick_the_repository() {
+    // A git hook in a linked worktree exports GIT_DIR; `-C` alone says which repository.
+    let root = repo(
+        "ratchet-git-dir",
+        &[("sub/repo-rules.toml", RATCHET), ("sub/codecov.yml", "  target: 80%\n"), ("codecov.yml", "  target: 1%\n")],
+    );
+    commit(&root);
+    let sub = root.join("sub");
+    std::fs::write(sub.join("codecov.yml"), "  target: 10%\n").expect("write");
+    let out = Command::new(env!("CARGO_BIN_EXE_repo-rules"))
+        .arg("-C")
+        .arg(&sub)
+        .args(["check", "--base", "HEAD"])
+        .env("GIT_DIR", root.join(".git"))
+        .output()
+        .expect("run repo-rules");
+    assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("`10` here, `80` at HEAD"));
+}
+
+#[test]
+fn a_file_with_a_git_filter_is_compared_in_the_same_form() {
+    let root = repo(
+        "ratchet-filter",
+        &[("sub/repo-rules.toml", RATCHET), ("sub/codecov.yml", "  target: 80%\n"), (".gitattributes", "codecov.yml filter=pct\n")],
+    );
+    let config = |k: &str, v: &str| assert!(Command::new("git").args(["config", k, v]).current_dir(&root).status().expect("git").success());
+    config("filter.pct.clean", "sed 's/%/ percent/'");
+    config("filter.pct.smudge", "sed 's/ percent/%/'");
+    commit(&root);
+    let sub = root.join("sub");
+    std::fs::write(sub.join("codecov.yml"), "  target: 10%\n").expect("write");
+    let (code, out, _) = repo_rules_err(&sub, &["check", "--base", "HEAD"]);
+    assert_eq!((code, out.as_str()), (Some(1), "codecov.yml:1: [coverage] `10` here, `80` at HEAD: coverage only goes up\n"));
+}
+
+#[test]
+fn a_file_git_does_not_track_is_not_a_ratchet_file() {
+    let root = ratchet_repo("ratchet-ignored");
+    // Untracked and ignored now, though the base has it: it would read as "new" forever.
+    std::fs::write(root.join(".gitignore"), "codecov.yml\n").expect("write");
+    assert!(Command::new("git").args(["rm", "-q", "--cached", "codecov.yml"]).current_dir(&root).status().expect("git").success());
+    std::fs::write(root.join("codecov.yml"), "  target: 10%\n").expect("write");
+    let (code, _, err) = repo_rules_err(&root, &["check", "--base", "HEAD"]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("symlinks"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_is_not_a_ratchet_file_now_or_at_the_base() {
+    let root = ratchet_repo("ratchet-symlink");
+    std::fs::write(root.join("real.yml"), "  target: 10%\n").expect("write");
+    std::fs::remove_file(root.join("codecov.yml")).expect("rm");
+    std::os::unix::fs::symlink("real.yml", root.join("codecov.yml")).expect("symlink");
+    let (code, _, err) = repo_rules_err(&root, &["check", "--base", "HEAD"]);
+    assert_eq!(code, Some(2), "a symlink now: {err}");
+    // A symlink at the base, a regular file now.
+    commit(&root);
+    std::fs::remove_file(root.join("codecov.yml")).expect("rm");
+    std::fs::write(root.join("codecov.yml"), "  target: 1%\n").expect("write");
+    let (code, _, err) = repo_rules_err(&root, &["check", "--base", "HEAD"]);
+    assert_eq!(code, Some(2), "a symlink at the base: {err}");
+}
+
+#[test]
+fn a_directory_at_the_base_is_an_error_not_new() {
+    let root = repo("ratchet-dir", &[("repo-rules.toml", RATCHET), ("codecov.yml/x", "  target: 80%\n")]);
+    commit(&root);
+    std::fs::remove_dir_all(root.join("codecov.yml")).expect("rm");
+    std::fs::write(root.join("codecov.yml"), "  target: 1%\n").expect("write");
+    let (code, _, err) = repo_rules_err(&root, &["check", "--base", "HEAD"]);
+    assert_eq!(code, Some(2), "{err}");
+}
+
 #[test]
 fn this_repository_keeps_its_own_rules() {
     assert_eq!(repo_rules(Path::new(env!("CARGO_MANIFEST_DIR")), &["check"]), (Some(0), String::new()));
