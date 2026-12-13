@@ -2,6 +2,15 @@
 
 Checks a repository's written rules without compiling anything.
 
+## Map
+
+- `src/rules.rs`: the rules file and checking it. Files come in through a closure, so tests need no disk.
+- `src/main.rs`: commands; lists files with `git ls-files` and reads each at most once.
+- `repo-rules.toml`: this repository's own rules, checked by `tests/cli.rs`.
+
+A new kind of rule must earn its place: it can't be said with `forbid` or `agree`, and ast-grep can't do it. Every
+kind needs an answer to "how does this rule go stale, and who notices?".
+
 ## Rules
 
 - Work on a branch and open a pull request. Never push to `main`.
@@ -33,3 +42,8 @@ until you find the one that broke it, then fix forward:
 ```bash
 gh workflow run ci.yml -f job=rust -f ref=<full sha> -f test='test(=name)'
 ```
+
+## Next
+
+1. `ratchet`: a number that may only move one way between two commits, such as a coverage floor.
+2. `removed`: text that may not disappear without a reason, such as a test.

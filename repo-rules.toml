@@ -1,0 +1,22 @@
+# This repository's own rules, checked by tests/cli.rs.
+
+[[agree]]
+id = "msrv"
+why = "clippy must lint for the Rust version we promise"
+at = [
+    { file = "Cargo.toml", pattern = '^rust-version = "(.+)"' },
+    { file = "clippy.toml", pattern = '^msrv = "(.+)"' },
+    { file = "rust-toolchain.toml", pattern = '^channel = "(\d+\.\d+)' },
+]
+
+[[forbid]]
+id = "pinned-actions"
+why = "pin actions to a full commit SHA"
+files = [".github/workflows/*.yml"]
+pattern = 'uses: [^@]+@(?:[^0-9a-f]|[0-9a-f]{1,39}(?:[^0-9a-f]|$))'
+
+[[forbid]]
+id = "bare-allow"
+why = "use #[expect(lint, reason = \"...\")]"
+files = ["src/**/*.rs"]
+pattern = '#!?\[allow\('
