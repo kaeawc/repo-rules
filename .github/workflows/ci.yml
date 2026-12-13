@@ -141,4 +141,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       # Adds the commands that find the merge to blame. ci-verdict is only downloaded then.
       - if: failure() && github.workflow == 'CI' && github.event_name == 'push'
-        uses: kaeawc/ci-verdict/red-main@0a98352ac59fc43a0f34ce7e85f1e0dcc6c89b98 # main after 0.3.0: that release has no action
+        uses: kaeawc/ci-verdict/red-main@5e673bc63e8ee64567767a04a7ab526a4526e86b # main after 0.3.0: that release has no action
