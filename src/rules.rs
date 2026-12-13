@@ -26,6 +26,8 @@ struct Forbid {
     why: String,
     files: Vec<String>,
     pattern: String,
+    /// A line that also matches this is fine.
+    unless: Option<String>,
     #[serde(default)]
     allow: Vec<Allow>,
 }
@@ -153,7 +155,7 @@ impl Rules {
         let on = |id: &String| only.is_empty() || only.contains(id);
         let mut out = Checked::default();
         for r in self.forbid.iter().filter(|r| on(&r.id)) {
-            r.check(paths, read, &mut out.problems).with_context(|| format!("rule `{}`", r.id))?;
+            r.check(paths, read, &mut out).with_context(|| format!("rule `{}`", r.id))?;
         }
         for r in self.agree.iter().filter(|r| on(&r.id)) {
             r.check(read, &mut out.problems).with_context(|| format!("rule `{}`", r.id))?;
@@ -174,10 +176,14 @@ impl Rules {
 }
 
 impl Forbid {
-    fn check(&self, paths: &[String], read: &mut Read<'_>, problems: &mut Vec<Problem>) -> anyhow::Result<()> {
+    fn check(&self, paths: &[String], read: &mut Read<'_>, out: &mut Checked) -> anyhow::Result<()> {
         let files = globs(&self.files)?;
         let allow = globs(self.allow.iter().map(|a| &a.files))?;
         let pattern = Regex::new(&self.pattern)?;
+        let unless = self.unless.as_deref().map(Regex::new).transpose()?;
+        // An empty pattern, say: it would excuse every line.
+        ensure!(!unless.as_ref().is_some_and(|u| u.is_match("")), "`unless` matches an empty line");
+        let mut found = false;
         let mut used = vec![false; self.allow.len()];
         let mut looked = false;
         for path in paths.iter().filter(|p| files.is_match(p)) {
@@ -187,18 +193,26 @@ impl Forbid {
                 if !pattern.is_match(line) {
                     continue;
                 }
+                found = true;
+                if unless.as_ref().is_some_and(|u| u.is_match(line)) {
+                    continue;
+                }
                 for &i in &allowed {
                     used[i] = true;
                 }
                 if allowed.is_empty() {
-                    problems.push(Problem { at: format!("{path}:{n}"), id: self.id.clone(), message: self.why.clone() });
+                    out.problems.push(Problem { at: format!("{path}:{n}"), id: self.id.clone(), message: self.why.clone() });
                 }
             }
         }
         // A rule that looks at nothing would pass forever.
         ensure!(looked, "`files` matches no file");
+        // With `unless`, lines that match are expected, so none at all is worth saying.
+        if unless.is_some() && !found {
+            out.notes.push(format!("[{}] `{}` matches nothing, so `unless` was not needed", self.id, self.pattern));
+        }
         for (a, _) in self.allow.iter().zip(used).filter(|(_, used)| !used) {
-            problems.push(Problem {
+            out.problems.push(Problem {
                 at: format!("allow `{}`", a.files),
                 id: self.id.clone(),
                 message: format!("nothing there needs this exception any more; delete it ({})", a.why),
@@ -347,6 +361,24 @@ mod tests {
         assert_eq!(check(&rules, &[("src/clock.rs", "sleep(1)")]).unwrap(), [""; 0]);
         let got = check(&rules, &[("src/clock.rs", "fn f() {}")]).unwrap();
         assert_eq!(got, ["allow `src/clock.rs`: [sleep] nothing there needs this exception any more; delete it (the one clock)"]);
+    }
+
+    #[test]
+    fn a_line_can_excuse_itself() {
+        let rules = "[[forbid]]\nid = 'pin'\nwhy = 'pin it'\nfiles = ['*.toml']\npattern = 'path = '\nunless = 'version = \"='\n";
+        let pinned = "a = { path = 'a', version = \"=1\" }";
+        assert_eq!(check(rules, &[("a.toml", pinned)]).unwrap(), [""; 0]);
+        let got = check(rules, &[("a.toml", pinned), ("b.toml", "version = \"=1\"\nb = { path = 'b' }")]).unwrap();
+        assert_eq!(got, ["b.toml:2: [pin] pin it"], "the exception must be on the same line");
+        let got = run(rules, &[("a.toml", "version = \"=1\"")], None).unwrap();
+        assert_eq!((got.problems.len(), got.notes.len()), (0, 1), "nothing to excuse holds, and says so");
+        assert_eq!(run(rules, &[("a.toml", pinned)], None).unwrap().notes.len(), 0);
+        // A line that excuses itself doesn't need an `allow` entry as well.
+        let both = format!("{rules}allow = [{{ files = 'a.toml', why = 'old' }}]\n");
+        assert_eq!(check(&both, &[("a.toml", pinned)]).unwrap().len(), 1);
+        for bad in ["(", "", "x*"] {
+            assert!(check(&rules.replace("version = \"=", bad), &[("a.toml", pinned)]).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
