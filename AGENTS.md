@@ -7,8 +7,7 @@ Checks a repository's written rules without compiling anything.
 - `src/rules.rs`: the rules file and checking it. Files come in through a closure, so tests need no disk.
 - `src/main.rs`: commands; lists files with `git ls-files` and reads each at most once.
 - `repo-rules.toml`: this repository's own rules, checked by `tests/cli.rs`.
-- `.github/workflows/release.yml`: releases each new version in `Cargo.toml`. Keep it identical in all five tool
-  repositories (one-unit, ci-verdict, lock-rules, release-plan).
+- `.github/workflows/release.yml`: releases each new version in `Cargo.toml`.
 
 A new kind of rule must earn its place: it can't be said with `forbid` or `agree`, and ast-grep can't do it. Every
 kind needs an answer to "how does this rule go stale, and who notices?".
@@ -35,6 +34,11 @@ cargo fmt --check && cargo lint && cargo t
 
 CI also runs `cargo deny`, `cargo shear`, actionlint, zizmor, shellcheck and typos. `ci` is the one check to
 require.
+
+## Releasing
+
+Merging a version change publishes it, so it needs the owner's yes first, unless the version is only faster. Read
+[RELEASING.md](RELEASING.md), which is the same in every tool.
 
 ## Main is red
 
