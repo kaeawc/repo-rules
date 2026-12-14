@@ -1,7 +1,5 @@
 //! Checks a repository's written rules without compiling anything.
 
-mod rules;
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -9,7 +7,7 @@ use std::process::{Command, ExitCode};
 use anyhow::{Context, bail, ensure};
 use clap::{Parser, Subcommand};
 
-use rules::{Base, Rules, Scope};
+use repo_rules::{Base, Rules, Scope};
 
 #[derive(Parser)]
 #[command(name = "repo-rules", version, about, after_help = "Exit codes: 0 clean, 1 a rule is broken, 2 can't check.")]
