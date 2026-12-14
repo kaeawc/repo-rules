@@ -7,7 +7,7 @@ Checks a repository's written rules without compiling anything.
 - `src/rules.rs`: the rules file and checking it. Files come in through a closure, so tests need no disk.
 - `src/main.rs`: commands; lists files with `git ls-files` and reads each at most once.
 - `repo-rules.toml`: this repository's own rules, checked by `tests/cli.rs`.
-- `.github/workflows/release.yml`: releases each new version in `Cargo.toml`.
+- `.github/workflows/release.yml`: releases main's newest green commit when dispatched.
 
 A new kind of rule must earn its place: it can't be said with `forbid` or `agree`, and ast-grep can't do it. Every
 kind needs an answer to "how does this rule go stale, and who notices?".
@@ -37,8 +37,10 @@ require.
 
 ## Releasing
 
-Merging a version change publishes it. Do it without asking once the version is ready and has proven its value:
-[RELEASING.md](RELEASING.md), which is the same in every tool, says what that takes.
+Dispatching the Release workflow publishes main's newest green commit, and its bump pull request moves main to the
+next version. Do it without asking once the version is ready and has proven its value:
+[RELEASING.md](RELEASING.md), which is the same in every tool, says what that takes. The workflow runs the released
+release-plan that `ci/tools.txt` pins (`scripts/pinned-binary.sh`), never the one in the tree.
 
 ## Main is red
 
