@@ -120,6 +120,9 @@ impl fmt::Display for Problem {
 }
 
 /// Reads a file by its path relative to the repository. Rules read through this, so a caller can serve files from anywhere.
+///
+/// A file that isn't there is an `Err`, never `Ok("")`. Some rules (`agree`) read files by name that are not in `paths`,
+/// so the reader must serve any path of the repository, not only the scoped ones.
 pub type Read<'a> = dyn FnMut(&str) -> anyhow::Result<String> + 'a;
 
 /// The commit to compare with. The reader gives `None` for a file that isn't there.
@@ -148,6 +151,7 @@ impl Scope {
 
 /// What a check found. Notes aren't problems: they say what was not compared.
 #[derive(Default)]
+#[non_exhaustive]
 pub struct Checked {
     /// The rules that are broken.
     pub problems: Vec<Problem>,
@@ -157,7 +161,7 @@ pub struct Checked {
 
 /// The base, or the error every rule that compares with it gives when there is none.
 fn need<'a, 'b>(base: &'a mut Option<Base<'b>>) -> anyhow::Result<&'a mut Base<'b>> {
-    base.as_mut().context("needs `--base <rev>`, the commit to compare with")
+    base.as_mut().context("needs a base revision to compare with (`--base <rev>` on the command line)")
 }
 
 impl Rules {
@@ -207,7 +211,8 @@ impl Rules {
     /// Checks the rules named in `only` (all of them if empty) and returns what they found.
     ///
     /// `paths` are the files in their [`scope`](Self::scope); `read` gives a file's text, from disk or anywhere else.
-    /// A rule about change (`ratchet`) needs `base`; without one it is an error.
+    /// A rule about change (`ratchet`) needs `base`; without one it is an error. `read` must serve any repository path
+    /// (see [`Read`]); a ratchet's file must also be in `paths`, which is the list of files git tracks for a command line caller.
     pub fn check(&self, only: &[String], paths: &[String], read: &mut Read<'_>, mut base: Option<Base<'_>>) -> anyhow::Result<Checked> {
         let on = |id: &String| only.is_empty() || only.contains(id);
         let mut out = Checked::default();

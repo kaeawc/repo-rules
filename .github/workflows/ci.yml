@@ -92,6 +92,15 @@ jobs:
         run: cargo fmt --check
       - if: ${{ !inputs.test }}
         run: cargo clippy --locked --all-targets --profile ci -- -D warnings
+      # The library is for callers that have no command line: it builds without clap.
+      - if: ${{ !inputs.test }}
+        run: |
+          cargo clippy --locked --lib --no-default-features --profile ci -- -D warnings
+          tree=$(cargo tree --locked -e normal --no-default-features)
+          if grep -q clap <<<"$tree"; then
+            echo "::error::the library without default features depends on clap"
+            exit 1
+          fi
       # A filter that matches no test fails the run.
       - run: cargo nextest run --locked --cargo-profile ci --profile ci -E "${TEST:-all()}"
         env:
