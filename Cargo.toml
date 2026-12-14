@@ -1,16 +1,26 @@
 [package]
 name = "repo-rules"
 description = "Checks a repository's written rules without compiling anything."
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/tinkworks/repo-rules"
 include = ["src/**", "README.md", "LICENSE-*"]
 
+[[bin]]
+name = "repo-rules"
+path = "src/main.rs"
+required-features = ["cli"]
+
+# The command needs `cli`; without it, what is left is the library.
+[features]
+default = ["cli"]
+cli = ["dep:clap"]
+
 [dependencies]
 anyhow = "1"
-clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+clap = { version = "4", optional = true, default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 globset = { version = "0.4.22", default-features = false }
 regex = { version = "1.13.2", default-features = false, features = ["std", "perf", "unicode-perl"] }
 serde = { version = "1", features = ["derive"] }

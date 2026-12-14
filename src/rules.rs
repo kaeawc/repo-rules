@@ -7,9 +7,10 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use regex::Regex;
 use serde::Deserialize;
 
+/// A parsed rules file.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Rules {
+pub struct Rules {
     #[serde(default)]
     forbid: Vec<Forbid>,
     #[serde(default)]
@@ -86,12 +87,30 @@ struct Move {
     why: String,
 }
 
+/// One broken rule. Its `Display` is the line the command prints: `at: [id] message`.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Problem {
+pub struct Problem {
     /// `path:line`, or the rules file's entry that is out of date.
     at: String,
     id: String,
     message: String,
+}
+
+impl Problem {
+    /// `path:line`, or the rules file's entry that is out of date.
+    pub fn at(&self) -> &str {
+        &self.at
+    }
+
+    /// The id of the rule that is broken.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The rule's reason, or what is out of date.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
 }
 
 impl fmt::Display for Problem {
@@ -100,35 +119,40 @@ impl fmt::Display for Problem {
     }
 }
 
-type Read<'a> = dyn FnMut(&str) -> anyhow::Result<String> + 'a;
+/// Reads a file by its path relative to the repository. Rules read through this, so a caller can serve files from anywhere.
+pub type Read<'a> = dyn FnMut(&str) -> anyhow::Result<String> + 'a;
 
 /// The commit to compare with. The reader gives `None` for a file that isn't there.
-pub(crate) struct Base<'a> {
+pub struct Base<'a> {
     /// As the user named it, for messages.
-    pub(crate) rev: &'a str,
-    pub(crate) read: &'a mut (dyn FnMut(&str) -> anyhow::Result<Option<String>> + 'a),
+    pub rev: &'a str,
+    /// Reads a file at the base: its text, or `None` if the base doesn't have it.
+    pub read: &'a mut (dyn FnMut(&str) -> anyhow::Result<Option<String>> + 'a),
 }
 
 /// Which files some rules look at, so that nobody lists or stats the rest of the repository.
 #[derive(Default)]
-pub(crate) struct Scope {
+pub struct Scope {
     /// Every file in scope is one of these or below one. An empty path is the whole repository.
-    pub(crate) under: Vec<String>,
+    pub under: Vec<String>,
     globs: Vec<GlobSet>,
     files: Vec<String>,
 }
 
 impl Scope {
-    pub(crate) fn has(&self, path: &str) -> bool {
+    /// Whether the rules in scope look at `path`.
+    pub fn has(&self, path: &str) -> bool {
         self.globs.iter().any(|g| g.is_match(path)) || self.files.iter().any(|f| f == path)
     }
 }
 
 /// What a check found. Notes aren't problems: they say what was not compared.
 #[derive(Default)]
-pub(crate) struct Checked {
-    pub(crate) problems: Vec<Problem>,
-    pub(crate) notes: Vec<String>,
+pub struct Checked {
+    /// The rules that are broken.
+    pub problems: Vec<Problem>,
+    /// What was not compared.
+    pub notes: Vec<String>,
 }
 
 /// The base, or the error every rule that compares with it gives when there is none.
@@ -137,7 +161,8 @@ fn need<'a, 'b>(base: &'a mut Option<Base<'b>>) -> anyhow::Result<&'a mut Base<'
 }
 
 impl Rules {
-    pub(crate) fn parse(text: &str) -> anyhow::Result<Self> {
+    /// Parses the text of a rules file. Fails on an unknown key, a duplicate id or a path that leaves the folder.
+    pub fn parse(text: &str) -> anyhow::Result<Self> {
         let rules: Self = toml::from_str(text)?;
         let mut ids: Vec<&str> = rules.list().map(|(id, _)| id).collect();
         ensure!(!ids.is_empty(), "no rules");
@@ -156,7 +181,7 @@ impl Rules {
     }
 
     /// Every rule's id and reason.
-    pub(crate) fn list(&self) -> impl Iterator<Item = (&str, &str)> {
+    pub fn list(&self) -> impl Iterator<Item = (&str, &str)> {
         let forbid = self.forbid.iter().map(|r| (r.id.as_str(), r.why.as_str()));
         let agree = self.agree.iter().map(|r| (r.id.as_str(), r.why.as_str()));
         let ratchet = self.ratchet.iter().map(|r| (r.id.as_str(), r.why.as_str()));
@@ -164,7 +189,7 @@ impl Rules {
     }
 
     /// The files the rules named in `only` (all of them if empty) ask git about.
-    pub(crate) fn scope(&self, only: &[String]) -> anyhow::Result<Scope> {
+    pub fn scope(&self, only: &[String]) -> anyhow::Result<Scope> {
         let on = |id: &String| only.is_empty() || only.contains(id);
         let mut scope = Scope::default();
         for r in self.forbid.iter().filter(|r| on(&r.id)) {
@@ -179,14 +204,11 @@ impl Rules {
         Ok(scope)
     }
 
-    /// Checks the rules named in `only` (all of them if empty). `paths` are the files in their `scope`.
-    pub(crate) fn check(
-        &self,
-        only: &[String],
-        paths: &[String],
-        read: &mut Read<'_>,
-        mut base: Option<Base<'_>>,
-    ) -> anyhow::Result<Checked> {
+    /// Checks the rules named in `only` (all of them if empty) and returns what they found.
+    ///
+    /// `paths` are the files in their [`scope`](Self::scope); `read` gives a file's text, from disk or anywhere else.
+    /// A rule about change (`ratchet`) needs `base`; without one it is an error.
+    pub fn check(&self, only: &[String], paths: &[String], read: &mut Read<'_>, mut base: Option<Base<'_>>) -> anyhow::Result<Checked> {
         let on = |id: &String| only.is_empty() || only.contains(id);
         let mut out = Checked::default();
         for r in self.forbid.iter().filter(|r| on(&r.id)) {
