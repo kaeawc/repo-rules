@@ -7,6 +7,8 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use regex::Regex;
 use serde::Deserialize;
 
+use crate::tokens::Tokens;
+
 /// A parsed rules file.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,8 +31,17 @@ struct Forbid {
     pattern: String,
     /// A line that also matches this is fine.
     unless: Option<String>,
+    /// Match the file's tokens instead of its lines.
+    tokens: Option<Lexer>,
     #[serde(default)]
     allow: Vec<Allow>,
+}
+
+/// How to read a file as tokens.
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum Lexer {
+    Rust,
 }
 
 #[derive(Deserialize)]
@@ -178,6 +189,9 @@ impl Rules {
         for (id, file) in files.chain(rules.ratchet.iter().map(|r| (&r.id, &r.file))) {
             ensure!(!file.split('/').any(|part| part == ".."), "{id}: `{file}` leads out of the folder being checked");
         }
+        if let Some(r) = rules.forbid.iter().find(|r| r.tokens.is_some() && r.unless.is_some()) {
+            bail!("{}: `unless` excuses a line, and with `tokens` there are no lines", r.id);
+        }
         for a in &rules.agree {
             ensure!(!a.at.is_empty(), "{}: needs a place to look in", a.id);
         }
@@ -251,14 +265,24 @@ impl Forbid {
         for path in paths.iter().filter(|p| files.is_match(p)) {
             looked = true;
             let allowed = allow.matches(path);
-            for (n, line) in (1..).zip(read(path)?.lines()) {
-                if !pattern.is_match(line) {
-                    continue;
+            let text = read(path)?;
+            let mut lines = Vec::new();
+            match self.tokens {
+                None => {
+                    for (n, line) in (1..).zip(text.lines()).filter(|(_, line)| pattern.is_match(line)) {
+                        found = true;
+                        if !unless.as_ref().is_some_and(|u| u.is_match(line)) {
+                            lines.push(n);
+                        }
+                    }
                 }
-                found = true;
-                if unless.as_ref().is_some_and(|u| u.is_match(line)) {
-                    continue;
+                Some(Lexer::Rust) => {
+                    let tokens = Tokens::rust(&text).with_context(|| format!("reading {path} as Rust tokens"))?;
+                    lines.extend(pattern.find_iter(&tokens.text).map(|m| tokens.line(m.start())));
+                    lines.dedup();
                 }
+            }
+            for n in lines {
                 for &i in &allowed {
                     used[i] = true;
                 }
@@ -451,6 +475,28 @@ mod tests {
         for bad in ["(", "", "x*"] {
             assert!(check(&rules.replace("version = \"=", bad), &[("a.toml", pinned)]).is_err(), "{bad:?}");
         }
+    }
+
+    /// rust-build's rule, and the cases its compiled test `no_crate_embeds_files_from_outside_its_directory` catches.
+    const INCLUDE: &str = "[[forbid]]\nid = 'include'\nwhy = 'stay in the crate'\nfiles = ['crates/*/src/*.rs']\n\
+        pattern = 'include_(str|bytes)!\\((concat!\\()?\"(\\.\\./){2}'\ntokens = 'rust'\n";
+
+    #[test]
+    fn tokens_see_through_lines_and_spelled_out_paths() {
+        let found = |src: &str| check(INCLUDE, &[("crates/a/src/lib.rs", src)]).unwrap();
+        assert_eq!(found("let a = include_str!(\"../x.sql\");"), [""; 0], "inside the crate");
+        assert_eq!(found("let b = include_bytes!(concat!(\"../../sql/\", $f));"), ["crates/a/src/lib.rs:1: [include] stay in the crate"]);
+        assert_eq!(found("x();\nlet a = include_str!(\n    \"../../x\",\n);"), ["crates/a/src/lib.rs:2: [include] stay in the crate"]);
+        assert_eq!(found("include_str!(\"./../../x\")"), ["crates/a/src/lib.rs:1: [include] stay in the crate"]);
+        assert_eq!(found("include_str!(\"../src/../../x\")"), ["crates/a/src/lib.rs:1: [include] stay in the crate"]);
+        assert_eq!(found("include_str!(\"../a/../x\")"), [""; 0], "folds back in");
+        assert_eq!(found("// include_str!(\"../../x\")\n/* include_str!(\"../../x\") */"), [""; 0], "comments");
+        assert_eq!(found("let s = \"include_str!(\\\"../../x\\\")\";"), [""; 0], "a string");
+        let two = "include_str!(\"../../a\"); include_str!(\"../../b\");\ninclude_str!(\"../../c\")";
+        assert_eq!(found(two).len(), 2, "once per line");
+        assert!(check(INCLUDE, &[("crates/a/src/lib.rs", "let s = \"open")]).is_err(), "can't read it, so can't say");
+        assert!(Rules::parse(&format!("{INCLUDE}unless = 'x'\n")).is_err(), "no lines to excuse");
+        assert!(Rules::parse(&INCLUDE.replace("'rust'", "'go'")).is_err());
     }
 
     #[test]
