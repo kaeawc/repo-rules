@@ -289,3 +289,16 @@ fn a_directory_at_the_base_is_an_error_not_new() {
 fn this_repository_keeps_its_own_rules() {
     assert_eq!(repo_rules(Path::new(env!("CARGO_MANIFEST_DIR")), &["check"]), (Some(0), String::new()));
 }
+
+#[test]
+fn license_is_one_choice_everywhere() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert!(read("LICENSE-FSL.md").contains("FSL-1.1-ALv2"));
+    assert!(read("Cargo.toml").contains("license = \"FSL-1.1-ALv2\""));
+    assert!(read("deny.toml").contains("\"FSL-1.1-ALv2\""));
+    assert!(read("README.md").contains("FSL-1.1-ALv2"));
+    for old in ["LICENSE-MIT", "LICENSE-APACHE"] {
+        assert!(!root.join(old).exists(), "{old} must not exist");
+    }
+}

@@ -4,7 +4,7 @@ description = "Checks a repository's written rules without compiling anything."
 version = "0.4.1"
 edition = "2024"
 rust-version = "1.99"
-license = "MIT OR Apache-2.0"
+license = "FSL-1.1-ALv2"
 repository = "https://github.com/tinkworks/repo-rules"
 include = ["src/**", "README.md", "LICENSE-*"]
 
