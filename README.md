@@ -108,4 +108,4 @@ values are gone is an error. If nothing matches the `pattern` of a rule with `un
 
 ## License
 
-MIT or Apache-2.0, at your option.
+[FSL-1.1-ALv2](LICENSE-FSL.md): the source is available, and no competing commercial service is allowed for two years, after which each release becomes Apache-2.0.
