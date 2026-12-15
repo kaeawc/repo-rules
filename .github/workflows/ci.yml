@@ -81,7 +81,7 @@ jobs:
     steps:
       # The code, the toolchain and the dependencies, at the same time. If only a cache fails, it warns and
       # cargo gets what is missing. Dependabot can't update it: ci-setup's README says which commit to pin.
-      - uses: tinkworks/ci-setup@1c8b2a2177016a0659cbd1f4195477ceb609ba4c # 0.2.0
+      - uses: tinkworks/ci-setup@96630f5243da7eb4bdb554306fd09ac221162113 # v0.3.5
         id: setup
         with:
           sha: ${{ inputs.ref }}
@@ -129,20 +129,19 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: stable # the runner's own: nothing compiles, so don't download the pinned one
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The code, and our own tools on PATH, each checked against the SHA-256 this release pins. No Rust here.
+      - uses: tinkworks/ci-setup@96630f5243da7eb4bdb554306fd09ac221162113 # v0.3.5
         with:
-          persist-credentials: false
-          ref: ${{ inputs.ref }}
+          sha: ${{ inputs.ref }}
           fetch-depth: 0 # release-plan needs every tag when the version changed
+          skip: toolchain deps
+          tools: |
+            lock-rules
+            release-plan
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-deny@0.22.2,cargo-shear@1.14.1,shellcheck@0.11.0,typos@1.53.0,zizmor@1.33.1
       - run: pip install --user --no-deps actionlint-py==1.7.12.25
-      - name: Install our own tools
-        if: github.event_name == 'pull_request'
-        run: |
-          scripts/install-tool.sh lock-rules 0.3.0 534a267857e7d80ef3de706963a347f549a1038be71b51edd8b3fc7d7dc7f02a
-          scripts/install-tool.sh release-plan 0.2.0 e5c5fdfbb6bbc0c29db1d1f8d2ce792232e79368658cb7f873e6c674a7406aea
       - run: cargo deny --locked check
       # Shows the change, and fails on a changed checksum, which cargo-deny doesn't look for. Duplicates
       # and sources are cargo-deny's to judge: it knows which platforms count.
