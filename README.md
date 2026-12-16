@@ -46,6 +46,13 @@ files = ["**/*.rs"]
 pattern = '#\[ignore'
 unless = '#\[ignore = "'                     # a line that also matches this is fine
 
+[[forbid]]
+id = "include-outside-crate"
+why = "cargo package leaves the file out"
+files = ["crates/*/src/*.rs"]
+pattern = 'include_(str|bytes)!\("(\.\./){2}'
+tokens = "rust"                             # match Rust's tokens, not lines
+
 [[agree]]
 id = "msrv"
 why = "clippy must lint for the Rust version we promise"
@@ -65,6 +72,14 @@ allow = [{ from = 80, to = 78, why = "dropped generated code" }]
 
 Patterns are [regular expressions](https://docs.rs/regex/latest/regex/#syntax), matched a line at a time. In
 globs, `*` stops at `/` and `**` doesn't. It checks the files git tracks and new ones git doesn't ignore.
+
+With `tokens = "rust"`, a `forbid` matches the file's Rust tokens instead, written out as one line: comments are
+gone, two words keep one space between them and there is no other whitespace, and the paths in strings have `.` and
+`x/..` folded out. So `include_str!(\n    "./../../x",\n)` reads `include_str!("../../x",)`, and a match is reported
+at the line its first token is on. Write the pattern for that form: `unsafe fn`, `f(a,b)`. `^` and `$` are the
+start and end of the file, and `unless` is an error, as there are no lines to excuse. It is not a parser: it knows
+comments, strings and character literals, and a string or comment that doesn't end is exit 2. Paths are folded by
+their text, so `concat!` and symlinks are not followed. A string literal that spans lines keeps its newline.
 
 An `agree` compares every value its patterns find, so one pattern is enough when the values are in one file. Finding
 only one value is an error, but a pattern that stops matching some of them is not noticed.
@@ -97,13 +112,13 @@ values are gone is an error. If nothing matches the `pattern` of a rule with `un
 | --- | --- |
 | 0 | Every rule holds (a note on stderr says which rules had nothing to compare or excuse) |
 | 1 | A rule is broken, or an exception is out of date, or a number moved the wrong way |
-| 2 | Can't check: a bad rules file, an unknown rule, a missing file, a `ratchet` without `--base`, a `--base` that isn't a commit here, a `ratchet` file that is a symlink or that git ignores, a number that is missing, not a number, or matched more than once |
+| 2 | Can't check: a bad rules file, an unknown rule, a missing file, a `ratchet` without `--base`, a `--base` that isn't a commit here, a `ratchet` file that is a symlink or that git ignores, a file `tokens` can't read, a number that is missing, not a number, or matched more than once |
 
 ## Limits
 
 - A `ratchet` can't compare a file that went through a git filter at the base, such as Git LFS: that is exit 2. It
   needs git 2.40 or newer.
-- It reads text, not Rust: a match in a comment or a string counts.
+- Without `tokens`, it reads text, not Rust: a match in a comment or a string counts.
 - For rules about the shape of code, use [ast-grep](https://ast-grep.github.io).
 
 ## License

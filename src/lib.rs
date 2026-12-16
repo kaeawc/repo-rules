@@ -8,5 +8,6 @@
 #![warn(clippy::print_stdout, clippy::print_stderr, clippy::exit)]
 
 mod rules;
+mod tokens;
 
 pub use rules::{Base, Checked, Problem, Read, Rules, Scope};
