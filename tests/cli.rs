@@ -286,6 +286,22 @@ fn a_directory_at_the_base_is_an_error_not_new() {
 }
 
 #[test]
+fn a_link_must_resolve_in_the_repository() {
+    let rules = "[[link]]\nid = 'links'\nwhy = 'a link goes nowhere'\nfiles = ['**/*.md']\n";
+    let readme = "# Readme\n\n[guide](docs/guide.md) [self](#readme) [dir](docs/) [license](LICENSE) \
+        [gone](docs/missing.md) [anchor](docs/guide.md#nope)\n";
+    let root = repo("links", &[("repo-rules.toml", rules), ("README.md", readme), ("docs/guide.md", "# Guide\n"), ("LICENSE", "x")]);
+    assert_eq!(
+        repo_rules(&root, &["check"]),
+        (
+            Some(1),
+            "README.md:3: [links] docs/missing.md: no such file\nREADME.md:3: [links] docs/guide.md#nope: no heading #nope in docs/guide.md\n"
+                .into()
+        )
+    );
+}
+
+#[test]
 fn this_repository_keeps_its_own_rules() {
     assert_eq!(repo_rules(Path::new(env!("CARGO_MANIFEST_DIR")), &["check"]), (Some(0), String::new()));
 }
