@@ -7,6 +7,7 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use regex::Regex;
 use serde::Deserialize;
 
+use crate::links;
 use crate::tokens::Tokens;
 
 /// A parsed rules file.
@@ -15,6 +16,8 @@ use crate::tokens::Tokens;
 pub struct Rules {
     #[serde(default)]
     forbid: Vec<Forbid>,
+    #[serde(default)]
+    link: Vec<Link>,
     #[serde(default)]
     agree: Vec<Agree>,
     #[serde(default)]
@@ -35,6 +38,25 @@ struct Forbid {
     tokens: Option<Lexer>,
     #[serde(default)]
     allow: Vec<Allow>,
+    /// Each `allow` entry is one crate that may use what the pattern forbids, and sets these lints.
+    boundary: Option<Boundary>,
+}
+
+/// What a boundary crate must set in its manifest.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Boundary {
+    /// `tool::lint` for each lint the crate must deny or forbid.
+    lints: Vec<String>,
+}
+
+/// A relative link in Markdown that must resolve.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Link {
+    id: String,
+    why: String,
+    files: Vec<String>,
 }
 
 /// How to read a file as tokens.
@@ -149,6 +171,8 @@ pub struct Base<'a> {
 pub struct Scope {
     /// Every file in scope is one of these or below one. An empty path is the whole repository.
     pub under: Vec<String>,
+    /// A rule needs to know every file, to resolve the targets of links.
+    all: bool,
     globs: Vec<GlobSet>,
     files: Vec<String>,
 }
@@ -156,7 +180,7 @@ pub struct Scope {
 impl Scope {
     /// Whether the rules in scope look at `path`.
     pub fn has(&self, path: &str) -> bool {
-        self.globs.iter().any(|g| g.is_match(path)) || self.files.iter().any(|f| f == path)
+        self.all || self.globs.iter().any(|g| g.is_match(path)) || self.files.iter().any(|f| f == path)
     }
 }
 
@@ -186,11 +210,15 @@ impl Rules {
             bail!("two rules are called `{id}`");
         }
         let files = rules.forbid.iter().flat_map(|r| r.files.iter().map(|f| (&r.id, f)));
-        for (id, file) in files.chain(rules.ratchet.iter().map(|r| (&r.id, &r.file))) {
+        let links = rules.link.iter().flat_map(|r| r.files.iter().map(|f| (&r.id, f)));
+        for (id, file) in files.chain(links).chain(rules.ratchet.iter().map(|r| (&r.id, &r.file))) {
             ensure!(!file.split('/').any(|part| part == ".."), "{id}: `{file}` leads out of the folder being checked");
         }
         if let Some(r) = rules.forbid.iter().find(|r| r.tokens.is_some() && r.unless.is_some()) {
             bail!("{}: `unless` excuses a line, and with `tokens` there are no lines", r.id);
+        }
+        for r in &rules.forbid {
+            r.boundary_config().with_context(|| format!("rule `{}`", r.id))?;
         }
         for a in &rules.agree {
             ensure!(!a.at.is_empty(), "{}: needs a place to look in", a.id);
@@ -201,9 +229,10 @@ impl Rules {
     /// Every rule's id and reason.
     pub fn list(&self) -> impl Iterator<Item = (&str, &str)> {
         let forbid = self.forbid.iter().map(|r| (r.id.as_str(), r.why.as_str()));
+        let link = self.link.iter().map(|r| (r.id.as_str(), r.why.as_str()));
         let agree = self.agree.iter().map(|r| (r.id.as_str(), r.why.as_str()));
         let ratchet = self.ratchet.iter().map(|r| (r.id.as_str(), r.why.as_str()));
-        forbid.chain(agree).chain(ratchet)
+        forbid.chain(link).chain(agree).chain(ratchet)
     }
 
     /// The files the rules named in `only` (all of them if empty) ask git about.
@@ -213,6 +242,12 @@ impl Rules {
         for r in self.forbid.iter().filter(|r| on(&r.id)) {
             scope.globs.push(globs(&r.files).with_context(|| format!("rule `{}`", r.id))?);
             scope.under.extend(r.files.iter().map(|glob| folder(glob)));
+        }
+        // A link may point anywhere, so a link rule needs every file's name, not only the Markdown ones'.
+        for r in self.link.iter().filter(|r| on(&r.id)) {
+            scope.globs.push(globs(&r.files).with_context(|| format!("rule `{}`", r.id))?);
+            scope.all = true;
+            scope.under.push(String::new());
         }
         // `agree` reads its files by name, so it has nothing to ask.
         for r in self.ratchet.iter().filter(|r| on(&r.id)) {
@@ -231,6 +266,9 @@ impl Rules {
         let on = |id: &String| only.is_empty() || only.contains(id);
         let mut out = Checked::default();
         for r in self.forbid.iter().filter(|r| on(&r.id)) {
+            r.check(paths, read, &mut out).with_context(|| format!("rule `{}`", r.id))?;
+        }
+        for r in self.link.iter().filter(|r| on(&r.id)) {
             r.check(paths, read, &mut out).with_context(|| format!("rule `{}`", r.id))?;
         }
         for r in self.agree.iter().filter(|r| on(&r.id)) {
@@ -297,13 +335,125 @@ impl Forbid {
         if unless.is_some() && !found {
             out.notes.push(format!("[{}] `{}` matches nothing, so `unless` was not needed", self.id, self.pattern));
         }
-        for (a, _) in self.allow.iter().zip(used).filter(|(_, used)| !used) {
-            out.problems.push(Problem {
-                at: format!("allow `{}`", a.files),
-                id: self.id.clone(),
-                message: format!("nothing there needs this exception any more; delete it ({})", a.why),
-            });
+        match &self.boundary {
+            // With a boundary, each entry is a crate and gets its own, more precise, stale report.
+            Some(boundary) => self.check_boundary(boundary, paths, read, out)?,
+            None => {
+                for (a, _) in self.allow.iter().zip(used).filter(|(_, used)| !used) {
+                    out.problems.push(Problem {
+                        at: format!("allow `{}`", a.files),
+                        id: self.id.clone(),
+                        message: format!("nothing there needs this exception any more; delete it ({})", a.why),
+                    });
+                }
+            }
         }
+        Ok(())
+    }
+
+    /// What a boundary rule must be, checked once when the rules are read.
+    fn boundary_config(&self) -> anyhow::Result<()> {
+        let Some(boundary) = &self.boundary else { return Ok(()) };
+        ensure!(!boundary.lints.is_empty(), "`boundary` needs at least one lint");
+        for lint in &boundary.lints {
+            let (tool, name) = lint.split_once("::").with_context(|| format!("`{lint}` is not `tool::lint`"))?;
+            ensure!(!tool.is_empty() && !name.is_empty() && !name.contains("::"), "`{lint}` is not `tool::lint`");
+        }
+        ensure!(self.tokens.is_none(), "a boundary rule reads Cargo.toml, so it can't use `tokens`");
+        for need in ["**/*.rs", "**/Cargo.toml"] {
+            ensure!(self.files.iter().any(|f| f.as_str() == need), "a boundary rule must read `{need}`");
+        }
+        let pattern = Regex::new(&self.pattern)?;
+        ensure!(pattern.is_match("unsafe_code = \"allow\""), "`pattern` must match `unsafe_code`, or a crate could opt in unseen");
+        Ok(())
+    }
+
+    /// Each allowed crate exists, uses what the rule forbids, and sets the boundary lints.
+    fn check_boundary(&self, boundary: &Boundary, paths: &[String], read: &mut Read<'_>, out: &mut Checked) -> anyhow::Result<()> {
+        let pattern = Regex::new(&self.pattern)?;
+        for a in &self.allow {
+            let at = format!("allow `{}`", a.files);
+            let dir = a.files.strip_suffix("/**").filter(|d| !d.is_empty() && !d.contains(['*', '?', '[', ']', '{', '}', '\\']));
+            let Some(dir) = dir else {
+                out.problems.push(Problem {
+                    at,
+                    id: self.id.clone(),
+                    message: "a boundary entry is one crate: write it as `<crate directory>/**`".to_owned(),
+                });
+                continue;
+            };
+            let manifest = format!("{dir}/Cargo.toml");
+            if !paths.iter().any(|p| p == &manifest) {
+                out.problems.push(Problem { at, id: self.id.clone(), message: format!("{manifest} does not exist") });
+                continue;
+            }
+            let doc: toml::Value = toml::from_str(&read(&manifest)?).with_context(|| format!("reading {manifest}"))?;
+            for lint in &boundary.lints {
+                let (tool, name) = lint.split_once("::").expect("checked when the rules were read");
+                if !sets(&doc, tool, name) {
+                    out.problems.push(Problem {
+                        at: manifest.clone(),
+                        id: self.id.clone(),
+                        message: format!("a boundary crate must set {name} = \"deny\" in [lints.{tool}]"),
+                    });
+                }
+            }
+            // To the rule, the opt-out in the manifest is already a use of the crate, so ask the sources.
+            let prefix = format!("{dir}/");
+            let mut uses = false;
+            let rust = |p: &&String| {
+                p.starts_with(&prefix) && std::path::Path::new(p.as_str()).extension().is_some_and(|e| e.eq_ignore_ascii_case("rs"))
+            };
+            for path in paths.iter().filter(rust) {
+                if pattern.is_match(&read(path)?.replace("unsafe_code", "")) {
+                    uses = true;
+                    break;
+                }
+            }
+            if !uses {
+                out.problems.push(Problem {
+                    at,
+                    id: self.id.clone(),
+                    message: format!("allows `{}`, which uses no `unsafe`: delete the entry", a.files),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether the manifest sets `[lints.<tool>] <name>` to deny or forbid at a level nothing overrides.
+fn sets(doc: &toml::Value, tool: &str, name: &str) -> bool {
+    let Some(entry) = doc.get("lints").and_then(|lints| lints.get(tool)).and_then(|tool| tool.get(name)) else {
+        return false;
+    };
+    match entry {
+        toml::Value::String(level) => matches!(level.as_str(), "deny" | "forbid"),
+        // Below 0, a lint group at the default priority would override it.
+        toml::Value::Table(table) => {
+            table.get("priority").and_then(toml::Value::as_integer).unwrap_or(0) >= 0
+                && matches!(table.get("level").and_then(toml::Value::as_str), Some("deny" | "forbid"))
+        }
+        _ => false,
+    }
+}
+
+impl Link {
+    fn check(&self, paths: &[String], read: &mut Read<'_>, out: &mut Checked) -> anyhow::Result<()> {
+        let files = globs(&self.files)?;
+        let known: std::collections::BTreeSet<&str> = paths.iter().map(String::as_str).collect();
+        let mut looked = false;
+        for path in paths.iter().filter(|p| files.is_match(p)) {
+            looked = true;
+            for broken in links::broken(path, &read(path)?, &known, read)? {
+                out.problems.push(Problem {
+                    at: format!("{path}:{}", broken.line),
+                    id: self.id.clone(),
+                    message: format!("{}: {}", broken.link, broken.reason),
+                });
+            }
+        }
+        ensure!(looked, "`files` matches no file");
         Ok(())
     }
 }
@@ -613,6 +763,75 @@ mod tests {
         assert!(Rules::parse(&format!("{ids}{ids}")).is_err(), "ids are unique across the kinds");
         assert!(Rules::parse(&ids.replace("rise", "stay")).is_err());
         assert!(run(&ids.replace("(.)", "."), &[("f", "1")], Some(&[])).is_err(), "no group");
+    }
+
+    /// A boundary rule with these lints, allowing `crates/edge/**`.
+    fn boundary(lints: &str) -> String {
+        let head = r#"[[forbid]]
+id = "unsafe"
+why = "keep it in the boundary"
+files = ["**/*.rs", "**/Cargo.toml"]
+pattern = '\bunsafe\s*\{|\bunsafe_code\b'
+"#;
+        format!("{head}boundary = {{ lints = [{lints}] }}\nallow = [{{ files = \"crates/edge/**\", why = \"the edge\" }}]\n")
+    }
+
+    const LINTS: &str =
+        "\"rust::unsafe_op_in_unsafe_fn\", \"clippy::undocumented_unsafe_blocks\", \"clippy::multiple_unsafe_ops_per_block\"";
+    const MANIFEST: &str = "[lints.rust]\nunsafe_op_in_unsafe_fn = \"deny\"\n\n[lints.clippy]\n\
+        undocumented_unsafe_blocks = \"forbid\"\nmultiple_unsafe_ops_per_block = { level = \"deny\", priority = 1 }\n";
+    const SOURCE: &str = "#![expect(unsafe_code)]\nfn f() { unsafe { g() } }\n";
+
+    #[test]
+    fn a_boundary_crate_sets_its_lints_and_uses_unsafe() {
+        let with = |manifest: &str, source: &str| {
+            let files = [("crates/edge/Cargo.toml", manifest), ("crates/edge/src/lib.rs", source)];
+            check(&boundary(LINTS), &files).unwrap()
+        };
+        assert_eq!(with(MANIFEST, SOURCE), [""; 0]);
+        let want = |manifest: &str, source: &str, message: &str| {
+            let got = with(manifest, source);
+            assert!(got.iter().any(|p| p.contains(message)), "{message}: {got:?}");
+        };
+        for lint in ["unsafe_op_in_unsafe_fn", "undocumented_unsafe_blocks", "multiple_unsafe_ops_per_block"] {
+            let without: Vec<&str> = MANIFEST.lines().filter(|line| !line.starts_with(lint)).collect();
+            let without = without.join("\n");
+            want(&without, SOURCE, &format!("must set {lint}"));
+            // At the right level, but in a table rustc never sees.
+            want(&format!("{without}\n[package.metadata]\n{lint} = \"deny\"\n"), SOURCE, &format!("must set {lint}"));
+        }
+        want(&MANIFEST.replace("priority = 1", "priority = -1"), SOURCE, "must set multiple_unsafe_ops_per_block");
+        want("[lints]\nworkspace = true\n", SOURCE, "must set undocumented_unsafe_blocks");
+        want(&MANIFEST.replace("\"forbid\"", "\"warn\""), SOURCE, "must set undocumented_unsafe_blocks");
+        want(MANIFEST, "#![expect(unsafe_code)]\n", "uses no `unsafe`");
+    }
+
+    #[test]
+    fn a_boundary_entry_is_a_crate_that_has_a_manifest() {
+        let rules = boundary(LINTS);
+        let got = check(&rules, &[("crates/edge/src/lib.rs", SOURCE)]).unwrap();
+        assert!(got.iter().any(|p| p.contains("crates/edge/Cargo.toml does not exist")), "{got:?}");
+        let files = [("crates/edge/Cargo.toml", MANIFEST), ("crates/edge/src/lib.rs", SOURCE)];
+        let got = check(&rules.replace("crates/edge/**", "crates/*/**"), &files).unwrap();
+        assert!(got.iter().any(|p| p.contains("one crate")), "{got:?}");
+    }
+
+    #[test]
+    fn a_boundary_rule_must_be_able_to_check() {
+        let good = boundary(LINTS);
+        assert!(Rules::parse(&good).is_ok());
+        for (n, bad) in [
+            good.replace(", \"**/Cargo.toml\"", ""),
+            good.replace(r"\bunsafe_code\b", "nothing"),
+            good.replace("boundary =", "tokens = \"rust\"\nboundary ="),
+            good.replace("rust::unsafe_op_in_unsafe_fn", "no-colon"),
+            boundary(""),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(Rules::parse(&bad).is_err(), "{n}: {bad}");
+        }
     }
 
     #[test]

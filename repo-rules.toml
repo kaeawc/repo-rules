@@ -20,3 +20,8 @@ id = "bare-allow"
 why = "use #[expect(lint, reason = \"...\")]"
 files = ["src/**/*.rs"]
 pattern = '#!?\[allow\('
+
+[[link]]
+id = "links"
+why = "a relative link goes nowhere"
+files = ["**/*.md"]

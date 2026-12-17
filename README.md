@@ -1,7 +1,8 @@
 # repo-rules
 
 Checks a repository's written rules without compiling anything: text that must not appear, values that must
-match across files, and numbers that may only move one way.
+match across files, numbers that may only move one way, relative links that must resolve, and the crates
+allowed to use `unsafe`.
 
 ```console
 $ repo-rules check
@@ -53,6 +54,19 @@ files = ["crates/*/src/*.rs"]
 pattern = 'include_(str|bytes)!\("(\.\./){2}'
 tokens = "rust"                             # match Rust's tokens, not lines
 
+[[forbid]]
+id = "unsafe"
+why = "keep `unsafe` in the boundary crates"
+files = ["**/*.rs", "**/Cargo.toml"]
+pattern = '\bunsafe\s*\{|\bunsafe_code\b'
+allow = [{ files = "crates/edge/**", why = "mmap and a signal mask" }]
+boundary = { lints = ["rust::unsafe_op_in_unsafe_fn", "clippy::undocumented_unsafe_blocks"] }
+
+[[link]]
+id = "links"
+why = "a relative link goes nowhere"
+files = ["**/*.md"]
+
 [[agree]]
 id = "msrv"
 why = "clippy must lint for the Rust version we promise"
@@ -80,6 +94,18 @@ at the line its first token is on. Write the pattern for that form: `unsafe fn`,
 start and end of the file, and `unless` is an error, as there are no lines to excuse. It is not a parser: it knows
 comments, strings and character literals, and a string or comment that doesn't end is exit 2. Paths are folded by
 their text, so `concat!` and symlinks are not followed. A string literal that spans lines keeps its newline.
+
+With `boundary`, each `allow` entry of a `forbid` is one crate, written `<crate directory>/**`: the manifest there
+must exist, the crate's Rust files must match `pattern` (an `unsafe_code` opt-out alone doesn't count), and
+`[lints.<tool>]` in the manifest must set each lint to `deny` or `forbid`, at a priority a lint group can't override.
+Such a rule must read `**/*.rs` and `**/Cargo.toml`, and its pattern must match `unsafe_code`, so a crate can't opt in
+unseen. It can't use `tokens`, as it reads Cargo.toml. An entry a crate no longer needs is a problem, like any other
+exception.
+
+A `link` reads the Markdown files it names and checks every relative link and image: the file or directory exists, and
+a `#anchor` on a Markdown file is one of its headings (GitHub's slug, `-1` for a repeated one) or an explicit
+`<a id="...">`. Links to other sites aren't fetched, and neither fenced blocks nor inline code are read. A changelog
+fragment (`changelog.d/*.md`, but its `README.md`) is read from the root, where release folds it into `CHANGELOG.md`.
 
 An `agree` compares every value its patterns find, so one pattern is enough when the values are in one file. Finding
 only one value is an error, but a pattern that stops matching some of them is not noticed.
@@ -111,8 +137,8 @@ values are gone is an error. If nothing matches the `pattern` of a rule with `un
 | Code | Meaning |
 | --- | --- |
 | 0 | Every rule holds (a note on stderr says which rules had nothing to compare or excuse) |
-| 1 | A rule is broken, or an exception is out of date, or a number moved the wrong way |
-| 2 | Can't check: a bad rules file, an unknown rule, a missing file, a `ratchet` without `--base`, a `--base` that isn't a commit here, a `ratchet` file that is a symlink or that git ignores, a file `tokens` can't read, a number that is missing, not a number, or matched more than once |
+| 1 | A rule is broken, an exception is out of date, a number moved the wrong way, or a boundary crate misses a lint |
+| 2 | Can't check: a bad rules file, an unknown rule, a missing file, a `ratchet` without `--base`, a `--base` that isn't a commit here, a `ratchet` file that is a symlink or that git ignores, a file `tokens` can't read, a number that is missing, not a number, or matched more than once, a boundary rule that can't check, a link rule with no Markdown |
 
 ## Limits
 
