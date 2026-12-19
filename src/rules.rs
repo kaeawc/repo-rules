@@ -156,13 +156,47 @@ struct Mention {
     /// The document that names a file. `{crate}` is the part of the file's path up to the glob's first wildcard.
     #[serde(rename = "in")]
     doc: String,
-    /// How the document names a file: the one group is its path, relative to `from`.
+    /// How the document names a file: the one group is its path, relative to `from`. Each must be a file or folder,
+    /// unless `exist` says which must.
     #[serde(rename = "as")]
     name: String,
     /// The folder names are relative to; the document's folder if not given. May use `{crate}`.
     from: Option<String>,
+    /// The names that must be files or folders, if not every name: prose may name a file in a word that is no path.
+    exist: Option<Exist>,
+    /// A file whose name is a folder's with one of these after it is part of that folder: `foo.rs` beside `foo/`.
+    #[serde(default)]
+    suffixes: Vec<String>,
     #[serde(default)]
     allow: Vec<Allow>,
+}
+
+/// Names in a document that must be files or folders.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Exist {
+    /// The one group is a name.
+    #[serde(rename = "as")]
+    name: String,
+    /// The folders a name may be in, tried in turn; the rule's `from` if not given. May use `{crate}`.
+    from: Option<Folders>,
+}
+
+/// One folder, or several.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Folders {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl Folders {
+    fn list(&self) -> &[String] {
+        match self {
+            Self::One(one) => std::slice::from_ref(one),
+            Self::Many(many) => many,
+        }
+    }
 }
 
 /// A number that may only move one way since the base commit.
@@ -296,7 +330,7 @@ impl Rules {
         let files = rules.forbid.iter().flat_map(|r| r.files.iter().map(|f| (&r.id, f)));
         let links = rules.link.iter().flat_map(|r| r.files.iter().map(|f| (&r.id, f)));
         let dirs = rules.require.iter().flat_map(|r| r.dirs.iter().chain(r.allow.iter().map(|a| &a.dirs)).map(|d| (&r.id, d)));
-        let named = rules.mention.iter().flat_map(|r| r.files.iter().chain([&r.doc]).chain(&r.from).map(|f| (&r.id, f)));
+        let named = rules.mention.iter().flat_map(|r| r.files.iter().chain([&r.doc]).chain(r.from()).map(|f| (&r.id, f)));
         for (id, file) in files.chain(links).chain(dirs).chain(named).chain(rules.ratchet.iter().map(|r| (&r.id, &r.file))) {
             ensure!(!file.split('/').any(|part| part == ".."), "{id}: `{file}` leads out of the folder being checked");
         }
@@ -760,28 +794,45 @@ impl Require {
 
 const CRATE: &str = "{crate}";
 
-/// What a document names: the name, the path it stands for (none if it leads out) and its line.
+/// The files each document must name, by document.
+type Wanted<'p> = std::collections::BTreeMap<String, Vec<&'p str>>;
+
+/// A name that must be a file or a folder: the name, the paths it may stand for (none where it leads out) and its line.
 struct Named {
     name: String,
-    path: Option<String>,
+    paths: Vec<String>,
     line: usize,
 }
 
 impl Mention {
+    /// Every folder the rule reads a name relative to, as written.
+    fn from(&self) -> impl Iterator<Item = &String> {
+        let exist = self.exist.iter().flat_map(|e| e.from.as_ref().map_or(&[][..], Folders::list));
+        self.from.iter().chain(exist)
+    }
+
     /// What the rule must be, checked once when the rules are read.
     fn config(&self) -> anyhow::Result<()> {
         ensure!(!self.files.is_empty(), "`files` needs a glob");
         one_group(&self.name)?;
+        if let Some(exist) = &self.exist {
+            one_group(&exist.name)?;
+            ensure!(exist.from.as_ref().is_none_or(|f| !f.list().is_empty()), "`exist.from` needs a folder");
+        }
+        for suffix in &self.suffixes {
+            ensure!(!suffix.is_empty() && !suffix.contains('/'), "`{suffix}` can't end a file's name");
+        }
         ensure!(self.doc.matches(CRATE).count() < 2, "`in` may use `{CRATE}` once");
-        if self.doc.contains(CRATE) || self.from.as_deref().is_some_and(|f| f.contains(CRATE)) {
+        let from_crate = self.from().any(|f| f.contains(CRATE));
+        if self.doc.contains(CRATE) || from_crate {
             for glob in &self.files {
                 crate_parts(glob)?;
             }
         }
-        if self.from.as_deref().is_some_and(|f| f.contains(CRATE)) {
+        if from_crate {
             ensure!(self.doc.contains(CRATE), "`from` may use `{CRATE}` only when `in` does");
         }
-        if let Some(rest) = self.from.as_deref().and_then(|f| f.strip_prefix(CRATE)) {
+        for rest in self.from().filter_map(|f| f.strip_prefix(CRATE)) {
             ensure!(rest.is_empty() || rest.starts_with('/'), "`from` must start with a whole `{CRATE}` folder");
         }
         globs(&self.files)?;
@@ -789,14 +840,15 @@ impl Mention {
         Ok(())
     }
 
-    fn check(&self, paths: &[String], read: &mut Read<'_>, problems: &mut Vec<Problem>) -> anyhow::Result<()> {
-        use std::collections::{BTreeMap, BTreeSet};
-        let name = one_group(&self.name)?;
-        let allow = globs(self.allow.iter().map(|a| &a.files))?;
-        let known: BTreeSet<&str> = paths.iter().map(String::as_str).collect();
-        // The documents: those the files need, and every other one the template finds, so a stale document is read too.
+    /// The files each document must name, and the documents to read: those the files need, and every other one the
+    /// template finds, so a stale document is read too.
+    fn documents<'p>(
+        &self,
+        paths: &'p [String],
+        known: &std::collections::BTreeSet<&str>,
+    ) -> anyhow::Result<(Wanted<'p>, std::collections::BTreeSet<String>)> {
         let (before, after) = self.doc.split_once(CRATE).unwrap_or((&self.doc, ""));
-        let mut wanted: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+        let mut wanted = Wanted::new();
         let mut doc_globs = Vec::new();
         let mut looked = false;
         for glob in &self.files {
@@ -815,15 +867,31 @@ impl Mention {
         }
         ensure!(looked, "`files` matches no file");
         let others = globs(&doc_globs)?;
-        let mut docs: BTreeSet<&str> = wanted.keys().map(String::as_str).collect();
-        docs.extend(known.iter().filter(|p| others.is_match(p)));
+        let mut docs: std::collections::BTreeSet<String> = wanted.keys().cloned().collect();
+        docs.extend(known.iter().filter(|p| others.is_match(p)).map(|p| (*p).to_owned()));
+        Ok((wanted, docs))
+    }
+
+    fn check(&self, paths: &[String], read: &mut Read<'_>, problems: &mut Vec<Problem>) -> anyhow::Result<()> {
+        use std::collections::BTreeSet;
+        let name = one_group(&self.name)?;
+        let exist = self.exist.as_ref().map(|e| one_group(&e.name)).transpose()?;
+        let allow = globs(self.allow.iter().map(|a| &a.files))?;
+        let known: BTreeSet<&str> = paths.iter().map(String::as_str).collect();
+        let is_folder = |p: &str| {
+            let folder = format!("{p}/");
+            known.range(folder.as_str()..).next().is_some_and(|k| k.starts_with(&folder))
+        };
+        let (before, after) = self.doc.split_once(CRATE).unwrap_or((&self.doc, ""));
+        let (wanted, docs) = self.documents(paths, &known)?;
         let mut used = vec![false; self.allow.len()];
-        let mut found = 0;
-        for doc in docs {
+        let (mut found, mut found_exist) = (0, 0);
+        for doc in docs.iter().map(String::as_str) {
             let krate = doc.strip_prefix(before).and_then(|d| d.strip_suffix(after)).unwrap_or_default();
-            let from = match &self.from {
-                Some(from) => from.replace(CRATE, krate),
-                None => split(doc).0.to_owned(),
+            let from = self.from.as_ref().map_or_else(|| split(doc).0.to_owned(), |f| f.replace(CRATE, krate));
+            let exist_from: Vec<String> = match self.exist.as_ref().and_then(|e| e.from.as_ref()) {
+                Some(f) => f.list().iter().map(|f| f.replace(CRATE, krate)).collect(),
+                None => vec![from.clone()],
             };
             let files = wanted.get(doc).map_or(&[][..], Vec::as_slice);
             if !known.contains(doc) {
@@ -837,18 +905,34 @@ impl Mention {
                 }
                 continue;
             }
-            let mut names = Vec::new();
+            // The paths the names stand for; a file is named when it or a folder above it is one of them.
+            let mut covered = BTreeSet::new();
+            let mut must = Vec::new();
             for (line, text) in (1..).zip(read(doc)?.lines()) {
                 for n in name.captures_iter(text).filter_map(|c| c.get(1)).filter(|n| !n.is_empty()) {
-                    names.push(Named { name: n.as_str().to_owned(), path: join(&from, n.as_str()), line });
+                    found += 1;
+                    let path = join(&from, n.as_str());
+                    if exist.is_none() {
+                        must.push(Named { name: n.as_str().to_owned(), paths: path.iter().cloned().collect(), line });
+                    }
+                    // `.` or `..` is no file's description: the folder names are read in, or one above it, names nothing.
+                    covered.extend(path.filter(|p| !(from == *p || from.starts_with(&format!("{p}/")) || p.is_empty())));
+                }
+                for n in exist.iter().flat_map(|e| e.captures_iter(text)).filter_map(|c| c.get(1)).filter(|n| !n.is_empty()) {
+                    found_exist += 1;
+                    let paths = exist_from.iter().filter_map(|f| join(f, n.as_str())).collect();
+                    must.push(Named { name: n.as_str().to_owned(), paths, line });
                 }
             }
-            found += names.len();
-            let covers = |n: &Named, path: &str| {
-                n.path.as_deref().is_some_and(|p| p == path || (path.starts_with(p) && path.as_bytes().get(p.len()) == Some(&b'/')))
+            // `foo.rs` beside `foo/` is part of it, and either name names both.
+            let named = |file: &str| {
+                let whole = self.suffixes.iter().find_map(|s| file.strip_suffix(s.as_str()).filter(|f| !f.ends_with('/') && is_folder(f)));
+                let mut folders = file.match_indices('/').map(|(i, _)| &file[..i]).chain(whole);
+                covered.contains(file)
+                    || folders.any(|f| covered.contains(f) || self.suffixes.iter().any(|s| covered.contains(&format!("{f}{s}"))))
             };
             for file in files {
-                if !names.iter().any(|n| covers(n, file)) && !excused(&allow, file, &mut used) {
+                if !named(file) && !excused(&allow, file, &mut used) {
                     problems.push(Problem {
                         at: (*file).to_owned(),
                         id: self.id.clone(),
@@ -856,24 +940,22 @@ impl Mention {
                     });
                 }
             }
-            for n in &names {
-                let there = n.path.as_deref().is_some_and(|p| {
-                    let folder = format!("{p}/");
-                    known.contains(p) || known.range(folder.as_str()..).next().is_some_and(|k| k.starts_with(&folder))
+            for n in must.iter().filter(|n| !n.paths.iter().any(|p| known.contains(p.as_str()) || is_folder(p))) {
+                let what = match n.paths.as_slice() {
+                    [] => "leads out of the repository".to_owned(),
+                    [one] => format!("{one} does not exist"),
+                    many => format!("none of {} exists", many.join(", ")),
+                };
+                problems.push(Problem {
+                    at: format!("{doc}:{}", n.line),
+                    id: self.id.clone(),
+                    message: format!("`{}`: {what}: {}", n.name, self.why),
                 });
-                if !there {
-                    let what =
-                        n.path.as_deref().map_or_else(|| "leads out of the repository".to_owned(), |p| format!("{p} does not exist"));
-                    problems.push(Problem {
-                        at: format!("{doc}:{}", n.line),
-                        id: self.id.clone(),
-                        message: format!("`{}`: {what}: {}", n.name, self.why),
-                    });
-                }
             }
         }
         // A pattern that finds nothing would report every file, so it is wrong, not the documents.
         ensure!(found > 0, "`as` finds no name in any document");
+        ensure!(exist.is_none() || found_exist > 0, "`exist.as` finds no name in any document");
         for (a, _) in self.allow.iter().zip(used).filter(|(_, used)| !used) {
             problems.push(Problem {
                 at: format!("allow `{}`", a.files),
@@ -1393,6 +1475,49 @@ pattern = '\bunsafe\s*\{|\bunsafe_code\b'
         let scripts = "[[mention]]\nid = 's'\nwhy = 'map it'\nfiles = ['scripts/*']\nin = '{crate}/MAP.md'\nas = '`([^`]+)`'\n";
         let files = [("scripts/MAP.md", "`a.sh` `MAP.md`"), ("scripts/a.sh", ""), ("scripts/b.sh", "")];
         assert_eq!(check(scripts, &files).unwrap(), ["scripts/b.sh: [s] not named in scripts/MAP.md: map it"]);
+    }
+
+    #[test]
+    fn prose_may_name_a_file_and_only_some_names_must_be_files() {
+        let rules = "[[mention]]\nid = 'map'\nwhy = 'describe it'\nfiles = ['crates/*/src/*.rs', 'crates/*/src/*/**']\n\
+            in = '{crate}/MAP.md'\nas = '`([^`]+)`'\nfrom = '{crate}/src'\nsuffixes = ['.rs']\n\
+            exist = { as = '^- `([^`]+)`', from = ['{crate}/src', '{crate}'] }\n";
+        let map = "# Modules under `src/`, from `..` up\n\
+            - `one.rs`: one, beside `two`, `src/three.rs` and `sub.rs`, a folder\n\
+            - `tests/t.rs`: a test, in the crate\n\
+            - `dir/`: its file too\n\
+            - `gone.rs`: was here\n";
+        let files = [
+            ("crates/a/MAP.md", map),
+            ("crates/a/src/one.rs", ""),
+            ("crates/a/src/two.rs", ""),
+            ("crates/a/src/three.rs", ""),
+            ("crates/a/src/sub/x.rs", ""),
+            ("crates/a/src/dir.rs", ""),
+            ("crates/a/src/dir/y.rs", ""),
+            ("crates/a/tests/t.rs", ""),
+        ];
+        // `two` is no folder, so it doesn't name `two.rs`; `src/` and `..` are the folder names are read in and one above it.
+        assert_eq!(
+            check(rules, &files).unwrap(),
+            [
+                "crates/a/src/two.rs: [map] not named in crates/a/MAP.md: describe it",
+                "crates/a/src/three.rs: [map] not named in crates/a/MAP.md: describe it",
+                "crates/a/MAP.md:5: [map] `gone.rs`: none of crates/a/src/gone.rs, crates/a/gone.rs exists: describe it",
+            ]
+        );
+        let none = rules.replace("'^- `([^`]+)`'", "'^\\* `([^`]+)`'");
+        assert!(check(&none, &files).is_err(), "`exist.as` finds no name");
+        for bad in [
+            rules.replace("from = ['{crate}/src', '{crate}']", "from = []"),
+            rules.replace("from = ['{crate}/src', '{crate}']", "from = ['../x']"),
+            rules.replace("'^- `([^`]+)`'", "'^- `[^`]+`'"),
+            rules.replace("['.rs']", "['/x']"),
+            rules.replace("['.rs']", "['']"),
+            rules.replace("exist = {", "exist = { typo = 1, "),
+        ] {
+            assert!(Rules::parse(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
