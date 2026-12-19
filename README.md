@@ -2,7 +2,7 @@
 
 Checks a repository's written rules without compiling anything: text that must not appear, values that must
 match across files, numbers that may only move one way, relative links that must resolve, files every folder of a
-kind must have, and the crates allowed to use `unsafe`.
+kind must have, files a document must name, and the crates allowed to use `unsafe`.
 
 ```console
 $ repo-rules check
@@ -100,6 +100,15 @@ dirs = ["**/testdata", "**/testdata/**"]    # folders that hold a file themselve
 file = "provenance.jsonc"
 up-to = ["testdata"]                        # a folder above also counts, up to the nearest `testdata`
 allow = [{ dirs = "crates/old/testdata/**", why = "predates the rule" }]
+
+[[mention]]
+id = "map"
+why = "describe a new module in its crate's MAP.md"
+files = ["crates/*/src/*.rs", "crates/*/src/*/*.rs"]
+in = "{crate}/MAP.md"                       # {crate}: the file's path up to the glob's first wildcard
+as = '^- `([^`]+)`'                         # one group: a name, relative to `from`
+from = "{crate}/src"                        # default: the document's folder
+allow = [{ files = "crates/*/src/{lib,main}.rs", why = "the crate itself" }]
 ```
 
 Patterns are [regular expressions](https://docs.rs/regex/latest/regex/#syntax), matched a line at a time. In
@@ -146,6 +155,17 @@ glob `x/**` doesn't match `x`, so name both, as above. It reads no file, only gi
 the folders its glob matches, and is a problem once none of them lacks the file, because they have it or are gone. A
 `require` whose `dirs` match no folder is an error.
 
+A `mention` reads a document for each file `files` matches, and checks both ways: each file must be named in its
+document, and each name must be a file or a folder git lists. `{crate}` in `in` and `from` is the file's path up to
+and including the component the glob's first wildcard is in (`crates/a` for `crates/*/src/x.rs`), or the folder
+before it when the wildcard is in the file's name (`scripts` for `scripts/*`); a glob with `**` or a brace holding a
+`/` before that point can't say, and is an error. Each match of `as` on a line is a name, read relative to `from`
+(`.` and `..` folded out). A name covers the file it names and, as a folder, every file below it, so `sub/` names
+`sub/x.rs`. A document that doesn't exist is one problem, not one per file. Every document the template names is
+read, so one whose files are all gone still has its names checked. An `allow` entry excuses the files its glob
+matches, and is a problem once none of them is unnamed. `files` that match nothing, or an `as` that finds no name in
+any document, are errors. Like a `link`, it needs every file's name, not only those `files` matches.
+
 A `ratchet` compares a number now with the same number at the commit given to `--base`, and a move the wrong way
 is a problem. There is no default `--base`: `HEAD` would compare nothing in CI, and `origin/main` may not exist.
 A `ratchet` without `--base` is an error, and the tool never fetches. A bad `--base` is an error even when no
@@ -170,8 +190,8 @@ values are gone is an error. If nothing matches the `pattern` of a rule with `un
 | Code | Meaning |
 | --- | --- |
 | 0 | Every rule holds (a note on stderr says which rules had nothing to compare or excuse) |
-| 1 | A rule is broken, an exception is out of date, a value isn't among those it must be in, a number moved the wrong way, a folder lacks a required file, or a boundary crate misses a lint |
-| 2 | Can't check: a bad rules file, an unknown rule, a missing file, a `ratchet` without `--base`, a `--base` that isn't a commit here, a `ratchet` file that is a symlink or that git ignores, a file `tokens` can't read, a number that is missing, not a number, or matched more than once, a boundary rule that can't check, a link rule with no Markdown, an `agree` place with no value or whose `after` or `until` matches no line, a `require` whose `dirs` match no folder |
+| 1 | A rule is broken, an exception is out of date, a value isn't among those it must be in, a number moved the wrong way, a folder lacks a required file, a document doesn't name a file or names one that is gone, or a boundary crate misses a lint |
+| 2 | Can't check: a bad rules file, an unknown rule, a missing file, a `ratchet` without `--base`, a `--base` that isn't a commit here, a `ratchet` file that is a symlink or that git ignores, a file `tokens` can't read, a number that is missing, not a number, or matched more than once, a boundary rule that can't check, a link rule with no Markdown, an `agree` place with no value or whose `after` or `until` matches no line, a `require` whose `dirs` match no folder, a `mention` whose `files` match nothing or whose `as` finds no name |
 
 ## Limits
 
