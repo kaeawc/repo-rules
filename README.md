@@ -75,6 +75,16 @@ at = [
     { file = "clippy.toml", pattern = '^msrv = "(.+)"' },
 ]
 
+[[agree]]
+id = "porting-map"
+why = "the porting map names methods that exist"
+each = "in"                                 # each value of the first place is one of the rest's
+at = [
+    { file = "docs/porting.md", pattern = '^\| [^|]*\| `([a-z_]+)`', after = '^## Porting map' },
+    { file = "src/methods.rs", pattern = '^    \("([a-z_]+)",', after = 'const METHODS', until = '^\];' },
+]
+allow = [{ value = "none", why = "no method does this" }]
+
 [[ratchet]]
 id = "coverage"
 why = "coverage only goes up"
@@ -118,6 +128,14 @@ fragment (`changelog.d/*.md`, but its `README.md`) is read from the root, where 
 An `agree` compares every value its patterns find, so one pattern is enough when the values are in one file. Finding
 only one value is an error, but a pattern that stops matching some of them is not noticed.
 
+With `each = "in"`, an `agree` doesn't ask for one value: each value of the first place must be one of the values the
+other places find, together. An `allow` entry lets one value of the first place be missing from the rest, and is a
+problem once it is found there or is no longer in the first place.
+
+A place reads its whole file, or with `after`, from the line after the first one `after` matches, and with `until`,
+up to the first line after that which `until` matches. Both are patterns. Every place must find a value, and an
+`after` or `until` that matches no line is an error.
+
 In a large repository, start every `files` with a folder, as in `src/**/*.rs`: git then looks for new files only in
 those folders. One rule with `**/*.rs` makes it look everywhere.
 
@@ -152,8 +170,8 @@ values are gone is an error. If nothing matches the `pattern` of a rule with `un
 | Code | Meaning |
 | --- | --- |
 | 0 | Every rule holds (a note on stderr says which rules had nothing to compare or excuse) |
-| 1 | A rule is broken, an exception is out of date, a number moved the wrong way, a folder lacks a required file, or a boundary crate misses a lint |
-| 2 | Can't check: a bad rules file, an unknown rule, a missing file, a `ratchet` without `--base`, a `--base` that isn't a commit here, a `ratchet` file that is a symlink or that git ignores, a file `tokens` can't read, a number that is missing, not a number, or matched more than once, a boundary rule that can't check, a link rule with no Markdown, a `require` whose `dirs` match no folder |
+| 1 | A rule is broken, an exception is out of date, a value isn't among those it must be in, a number moved the wrong way, a folder lacks a required file, or a boundary crate misses a lint |
+| 2 | Can't check: a bad rules file, an unknown rule, a missing file, a `ratchet` without `--base`, a `--base` that isn't a commit here, a `ratchet` file that is a symlink or that git ignores, a file `tokens` can't read, a number that is missing, not a number, or matched more than once, a boundary rule that can't check, a link rule with no Markdown, an `agree` place with no value or whose `after` or `until` matches no line, a `require` whose `dirs` match no folder |
 
 ## Limits
 
