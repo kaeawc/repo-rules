@@ -302,6 +302,28 @@ fn a_link_must_resolve_in_the_repository() {
 }
 
 #[test]
+fn every_fixture_folder_says_where_it_came_from() {
+    let rules = "[[require]]\nid = 'prov'\nwhy = 'say where it came from'\ndirs = ['**/testdata', '**/testdata/**']\n\
+        file = 'provenance.jsonc'\nup-to = ['testdata']\nallow = [{ dirs = 'b/testdata', why = 'old' }]\n";
+    let files = [
+        ("repo-rules.toml", rules),
+        ("a/testdata/provenance.jsonc", "{}"),
+        ("a/testdata/x/f.json", "{}"),
+        ("b/testdata/f.json", "{}"),
+        ("c/testdata/x/f.json", "{}"),
+    ];
+    let root = repo("require", &files);
+    let want = "c/testdata/x: [prov] no provenance.jsonc or above it, up to c/testdata: say where it came from\n";
+    assert_eq!(repo_rules(&root, &["check"]), (Some(1), want.into()));
+    std::fs::write(root.join("c/testdata/provenance.jsonc"), "{}").expect("write");
+    std::fs::write(root.join("b/testdata/provenance.jsonc"), "{}").expect("write");
+    let stale = "allow `b/testdata`: [prov] every folder there has provenance.jsonc now, or is gone; delete it (old)\n";
+    assert_eq!(repo_rules(&root, &["check"]), (Some(1), stale.into()));
+    std::fs::write(root.join("repo-rules.toml"), rules.replace("**/testdata", "**/fixtures")).expect("write");
+    assert_eq!(repo_rules(&root, &["check"]).0, Some(2), "no folder to check");
+}
+
+#[test]
 fn this_repository_keeps_its_own_rules() {
     assert_eq!(repo_rules(Path::new(env!("CARGO_MANIFEST_DIR")), &["check"]), (Some(0), String::new()));
 }
