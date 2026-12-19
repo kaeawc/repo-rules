@@ -340,6 +340,29 @@ fn every_name_in_the_map_is_a_method() {
 }
 
 #[test]
+fn every_module_is_named_in_its_crates_map() {
+    let rules = "[[mention]]\nid = 'map'\nwhy = 'describe it in MAP.md'\nfiles = ['crates/*/src/*.rs', 'crates/*/src/*/*.rs']\n\
+        in = '{crate}/MAP.md'\nas = '^- `([^`]+)`'\nfrom = '{crate}/src'\nallow = [{ files = 'crates/*/src/lib.rs', why = 'the crate' }]\n";
+    let files = [
+        ("repo-rules.toml", rules),
+        ("crates/a/MAP.md", "# a\n\n- `one.rs`: one\n- `sub/`: more\n- `gone.rs`: was here\n"),
+        ("crates/a/src/lib.rs", ""),
+        ("crates/a/src/one.rs", ""),
+        ("crates/a/src/two.rs", ""),
+        ("crates/a/src/sub/x.rs", ""),
+    ];
+    let root = repo("mention", &files);
+    let want = "crates/a/src/two.rs: [map] not named in crates/a/MAP.md: describe it in MAP.md\n\
+        crates/a/MAP.md:5: [map] `gone.rs`: crates/a/src/gone.rs does not exist: describe it in MAP.md\n";
+    assert_eq!(repo_rules(&root, &["check"]), (Some(1), want.into()));
+    std::fs::write(root.join("crates/a/MAP.md"), "- `one.rs`\n- `two.rs`\n- `sub/`\n- `lib.rs`\n").expect("write");
+    let stale = "allow `crates/*/src/lib.rs`: [map] every file there is named now, or is gone; delete it (the crate)\n";
+    assert_eq!(repo_rules(&root, &["check"]), (Some(1), stale.into()));
+    std::fs::write(root.join("crates/a/MAP.md"), "nothing\n").expect("write");
+    assert_eq!(repo_rules(&root, &["check"]).0, Some(2), "`as` finds no name");
+}
+
+#[test]
 fn this_repository_keeps_its_own_rules() {
     assert_eq!(repo_rules(Path::new(env!("CARGO_MANIFEST_DIR")), &["check"]), (Some(0), String::new()));
 }
