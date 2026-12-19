@@ -109,6 +109,16 @@ in = "{crate}/MAP.md"                       # {crate}: the file's path up to the
 as = '^- `([^`]+)`'                         # one group: a name, relative to `from`
 from = "{crate}/src"                        # default: the document's folder
 allow = [{ files = "crates/*/src/{lib,main}.rs", why = "the crate itself" }]
+
+[[mention]]
+id = "map-prose"
+why = "describe a new module in its crate's MAP.md"
+files = ["crates/*/src/*.rs", "crates/*/src/*/**"]
+in = "{crate}/MAP.md"
+as = '`([^`]+)`'                             # any name in backticks names a file...
+from = "{crate}/src"
+suffixes = [".rs"]                          # `foo.rs` beside `foo/` is one module, named by `foo`, `foo/` or `foo.rs`
+exist = { as = '^- `([^`]+\.rs)`', from = ["{crate}/src", "{crate}"] }   # ...but only these must be files
 ```
 
 Patterns are [regular expressions](https://docs.rs/regex/latest/regex/#syntax), matched a line at a time. In
@@ -161,10 +171,19 @@ and including the component the glob's first wildcard is in (`crates/a` for `cra
 before it when the wildcard is in the file's name (`scripts` for `scripts/*`); a glob with `**` or a brace holding a
 `/` before that point can't say, and is an error. Each match of `as` on a line is a name, read relative to `from`
 (`.` and `..` folded out). A name covers the file it names and, as a folder, every file below it, so `sub/` names
-`sub/x.rs`. A document that doesn't exist is one problem, not one per file. Every document the template names is
+`sub/x.rs`; but `from` itself and the folders above it name nothing, so a stray `.` or `..` can't name every file.
+With `suffixes`, a file whose name is a folder's with one of them after it is part of that folder: with `[".rs"]`,
+`foo.rs` beside `foo/` and every file in `foo/` are named by `foo`, `foo/` or `foo.rs`. `foo` alone doesn't name
+`foo.rs` where there is no folder `foo/`. A document that doesn't exist is one problem, not one per file. Every document the template names is
 read, so one whose files are all gone still has its names checked. An `allow` entry excuses the files its glob
 matches, and is a problem once none of them is unnamed. `files` that match nothing, or an `as` that finds no name in
-any document, are errors. Like a `link`, it needs every file's name, not only those `files` matches.
+any document, are errors.
+
+Every name `as` finds must be a file or a folder, unless `exist` says which: then only the names `exist.as` finds must
+be, and `as` finds the names that count as naming a file, such as any word in backticks, which prose may use for
+things that are not files. An `exist` name may be in any of the folders `exist.from` lists (`from` if not given), and
+must be there as written: `suffixes` count only for naming a file. An `exist.as` that finds no name in any document
+is an error. Like a `link`, it needs every file's name, not only those `files` matches.
 
 A `ratchet` compares a number now with the same number at the commit given to `--base`, and a move the wrong way
 is a problem. There is no default `--base`: `HEAD` would compare nothing in CI, and `origin/main` may not exist.
@@ -191,7 +210,7 @@ values are gone is an error. If nothing matches the `pattern` of a rule with `un
 | --- | --- |
 | 0 | Every rule holds (a note on stderr says which rules had nothing to compare or excuse) |
 | 1 | A rule is broken, an exception is out of date, a value isn't among those it must be in, a number moved the wrong way, a folder lacks a required file, a document doesn't name a file or names one that is gone, or a boundary crate misses a lint |
-| 2 | Can't check: a bad rules file, an unknown rule, a missing file, a `ratchet` without `--base`, a `--base` that isn't a commit here, a `ratchet` file that is a symlink or that git ignores, a file `tokens` can't read, a number that is missing, not a number, or matched more than once, a boundary rule that can't check, a link rule with no Markdown, an `agree` place with no value or whose `after` or `until` matches no line, a `require` whose `dirs` match no folder, a `mention` whose `files` match nothing or whose `as` finds no name |
+| 2 | Can't check: a bad rules file, an unknown rule, a missing file, a `ratchet` without `--base`, a `--base` that isn't a commit here, a `ratchet` file that is a symlink or that git ignores, a file `tokens` can't read, a number that is missing, not a number, or matched more than once, a boundary rule that can't check, a link rule with no Markdown, an `agree` place with no value or whose `after` or `until` matches no line, a `require` whose `dirs` match no folder, a `mention` whose `files` match nothing or whose `as` or `exist.as` finds no name |
 
 ## Limits
 
