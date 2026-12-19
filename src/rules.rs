@@ -22,6 +22,8 @@ pub struct Rules {
     agree: Vec<Agree>,
     #[serde(default)]
     ratchet: Vec<Ratchet>,
+    #[serde(default)]
+    require: Vec<Require>,
 }
 
 /// Text that must not appear, outside the listed exceptions.
@@ -88,6 +90,30 @@ struct Place {
     file: String,
     /// The first group is the value.
     pattern: String,
+}
+
+/// A file that every matching folder has, in it or in a folder above it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct Require {
+    id: String,
+    why: String,
+    /// Globs of the folders to check. A folder counts when it holds a file itself.
+    dirs: Vec<String>,
+    /// The name of the file each must have.
+    file: String,
+    /// A folder above also counts, up to and including the nearest one with one of these names.
+    #[serde(default)]
+    up_to: Vec<String>,
+    #[serde(default)]
+    allow: Vec<AllowDirs>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AllowDirs {
+    dirs: String,
+    why: String,
 }
 
 /// A number that may only move one way since the base commit.
@@ -175,12 +201,21 @@ pub struct Scope {
     all: bool,
     globs: Vec<GlobSet>,
     files: Vec<String>,
+    /// Folders whose own files are in scope.
+    dirs: Vec<GlobSet>,
+    /// Names of files in scope wherever they are.
+    names: Vec<String>,
 }
 
 impl Scope {
     /// Whether the rules in scope look at `path`.
     pub fn has(&self, path: &str) -> bool {
-        self.all || self.globs.iter().any(|g| g.is_match(path)) || self.files.iter().any(|f| f == path)
+        let (dir, name) = split(path);
+        self.all
+            || self.globs.iter().any(|g| g.is_match(path))
+            || self.files.iter().any(|f| f == path)
+            || self.dirs.iter().any(|g| g.is_match(dir))
+            || self.names.iter().any(|n| n == name)
     }
 }
 
@@ -211,7 +246,8 @@ impl Rules {
         }
         let files = rules.forbid.iter().flat_map(|r| r.files.iter().map(|f| (&r.id, f)));
         let links = rules.link.iter().flat_map(|r| r.files.iter().map(|f| (&r.id, f)));
-        for (id, file) in files.chain(links).chain(rules.ratchet.iter().map(|r| (&r.id, &r.file))) {
+        let dirs = rules.require.iter().flat_map(|r| r.dirs.iter().chain(r.allow.iter().map(|a| &a.dirs)).map(|d| (&r.id, d)));
+        for (id, file) in files.chain(links).chain(dirs).chain(rules.ratchet.iter().map(|r| (&r.id, &r.file))) {
             ensure!(!file.split('/').any(|part| part == ".."), "{id}: `{file}` leads out of the folder being checked");
         }
         if let Some(r) = rules.forbid.iter().find(|r| r.tokens.is_some() && r.unless.is_some()) {
@@ -223,6 +259,12 @@ impl Rules {
         for a in &rules.agree {
             ensure!(!a.at.is_empty(), "{}: needs a place to look in", a.id);
         }
+        for r in &rules.require {
+            ensure!(!r.dirs.is_empty(), "{}: `dirs` needs a glob", r.id);
+            for name in std::iter::once(&r.file).chain(&r.up_to) {
+                ensure!(plain(name), "{}: `{name}` is not the name of one file or folder", r.id);
+            }
+        }
         Ok(rules)
     }
 
@@ -232,7 +274,8 @@ impl Rules {
         let link = self.link.iter().map(|r| (r.id.as_str(), r.why.as_str()));
         let agree = self.agree.iter().map(|r| (r.id.as_str(), r.why.as_str()));
         let ratchet = self.ratchet.iter().map(|r| (r.id.as_str(), r.why.as_str()));
-        forbid.chain(link).chain(agree).chain(ratchet)
+        let require = self.require.iter().map(|r| (r.id.as_str(), r.why.as_str()));
+        forbid.chain(link).chain(agree).chain(ratchet).chain(require)
     }
 
     /// The files the rules named in `only` (all of them if empty) ask git about.
@@ -253,6 +296,18 @@ impl Rules {
         for r in self.ratchet.iter().filter(|r| on(&r.id)) {
             scope.files.push(r.file.clone());
             scope.under.push(r.file.clone());
+        }
+        // The folders' own files, and the required file in the folders above them.
+        for r in self.require.iter().filter(|r| on(&r.id)) {
+            scope.dirs.push(globs(&r.dirs).with_context(|| format!("rule `{}`", r.id))?);
+            scope.names.push(r.file.clone());
+            for glob in &r.dirs {
+                // A folder above, up to a root the glob names, may hold the file.
+                let folder = folder(glob);
+                let parts: Vec<&str> = folder.split('/').collect();
+                let root = parts.iter().position(|part| r.up_to.iter().any(|u| u == part)).map_or(parts.len(), |i| i + 1);
+                scope.under.push(parts[..root].join("/"));
+            }
         }
         Ok(scope)
     }
@@ -284,6 +339,9 @@ impl Rules {
                 r.file
             );
             r.check(read, base, &mut out).with_context(|| format!("rule `{}`", r.id))?;
+        }
+        for r in self.require.iter().filter(|r| on(&r.id)) {
+            r.check(paths, &mut out.problems).with_context(|| format!("rule `{}`", r.id))?;
         }
         Ok(out)
     }
@@ -522,6 +580,65 @@ impl Ratchet {
         }
         Ok(())
     }
+}
+
+impl Require {
+    fn check(&self, paths: &[String], problems: &mut Vec<Problem>) -> anyhow::Result<()> {
+        let dirs = globs(&self.dirs)?;
+        let allow = globs(self.allow.iter().map(|a| &a.dirs))?;
+        let mut held = std::collections::BTreeSet::new();
+        let mut has = std::collections::BTreeSet::new();
+        for (dir, name) in paths.iter().map(|p| split(p)) {
+            held.insert(dir);
+            if name == self.file {
+                has.insert(dir);
+            }
+        }
+        let mut used = vec![false; self.allow.len()];
+        let mut looked = false;
+        // The top of the repository has no name, so no glob can name it.
+        for dir in held.into_iter().filter(|d| !d.is_empty() && dirs.is_match(d)) {
+            looked = true;
+            let parts: Vec<&str> = dir.split('/').collect();
+            // The nearest root at or above the folder; with none, the folder alone.
+            let root = parts.iter().rposition(|part| self.up_to.iter().any(|u| u == part)).map_or(parts.len(), |i| i + 1);
+            if (root..=parts.len()).any(|n| has.contains(parts[..n].join("/").as_str())) {
+                continue;
+            }
+            let allowed = allow.matches(dir);
+            for &i in &allowed {
+                used[i] = true;
+            }
+            if allowed.is_empty() {
+                let above = if root < parts.len() { format!(" or above it, up to {}", parts[..root].join("/")) } else { String::new() };
+                problems.push(Problem {
+                    at: dir.to_owned(),
+                    id: self.id.clone(),
+                    message: format!("no {}{above}: {}", self.file, self.why),
+                });
+            }
+        }
+        // A rule that looks at nothing would pass forever.
+        ensure!(looked, "`dirs` matches no folder that holds a file");
+        for (a, _) in self.allow.iter().zip(used).filter(|(_, used)| !used) {
+            problems.push(Problem {
+                at: format!("allow `{}`", a.dirs),
+                id: self.id.clone(),
+                message: format!("every folder there has {} now, or is gone; delete it ({})", self.file, a.why),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// A path's folder (empty at the top) and its name.
+fn split(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or(("", path))
+}
+
+/// One name, not a path.
+fn plain(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\'])
 }
 
 /// The one number the pattern finds in `text`, with its line and as written; none if it finds nothing.
@@ -832,6 +949,87 @@ pattern = '\bunsafe\s*\{|\bunsafe_code\b'
         {
             assert!(Rules::parse(&bad).is_err(), "{n}: {bad}");
         }
+    }
+
+    const PROVENANCE: &str = "[[require]]\nid = 'prov'\nwhy = 'say where it came from'\n\
+        dirs = ['**/testdata', '**/testdata/**']\nfile = 'provenance.jsonc'\nup-to = ['testdata']\n";
+
+    #[test]
+    fn a_folder_has_the_file_in_it_or_above_it_up_to_the_root() {
+        let files = [
+            ("a/testdata/provenance.jsonc", ""),
+            ("a/testdata/x/y/f.json", ""),
+            ("b/testdata/f.json", ""),
+            ("b/testdata/x/f.json", ""),
+            ("b/testdata/z/provenance.jsonc", ""),
+            ("b/testdata/z/f.json", ""),
+            ("provenance.jsonc", ""),
+            ("c/f.json", ""),
+        ];
+        let got = check(PROVENANCE, &files).unwrap();
+        assert_eq!(
+            got,
+            [
+                "b/testdata: [prov] no provenance.jsonc: say where it came from",
+                "b/testdata/x: [prov] no provenance.jsonc or above it, up to b/testdata: say where it came from",
+            ],
+            "a record above the root doesn't count"
+        );
+        // Without `up-to`, only the folder itself.
+        let got = check(&PROVENANCE.replace("up-to = ['testdata']\n", ""), &files).unwrap();
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert!(got[0].starts_with("a/testdata/x/y: [prov] no provenance.jsonc: "), "{got:?}");
+    }
+
+    #[test]
+    fn a_folder_is_one_that_holds_a_file() {
+        // `a` holds only folders, so it doesn't need the file; `crates/b` does.
+        let rules = "[[require]]\nid = 'map'\nwhy = 'map it'\ndirs = ['crates/*']\nfile = 'MAP.md'\n";
+        let files = [("crates/a/src/lib.rs", ""), ("crates/b/Cargo.toml", ""), ("crates/c/Cargo.toml", ""), ("crates/c/MAP.md", "")];
+        assert_eq!(check(rules, &files).unwrap(), ["crates/b: [map] no MAP.md: map it"]);
+        assert!(check(rules, &[("crates/a/src/lib.rs", "")]).is_err(), "no folder to check");
+        assert!(check(rules, &[("MAP.md", "")]).is_err());
+    }
+
+    #[test]
+    fn an_excused_folder_goes_stale_when_it_has_the_file_or_is_gone() {
+        let rules = format!("{PROVENANCE}allow = [{{ dirs = 'a/testdata/**', why = 'old' }}]\n");
+        assert_eq!(check(&rules, &[("a/testdata/x/f", "")]).unwrap(), [""; 0]);
+        let stale = "allow `a/testdata/**`: [prov] every folder there has provenance.jsonc now, or is gone; delete it (old)";
+        assert_eq!(check(&rules, &[("a/testdata/x/f", ""), ("a/testdata/provenance.jsonc", "")]).unwrap(), [stale]);
+        assert_eq!(check(&rules, &[("b/testdata/provenance.jsonc", "")]).unwrap(), [stale]);
+    }
+
+    #[test]
+    fn a_require_rule_names_a_file_not_a_path() {
+        let rule =
+            |dirs: &str, file: &str, extra: &str| format!("[[require]]\nid = 'r'\nwhy = ''\ndirs = {dirs}\nfile = '{file}'\n{extra}");
+        assert!(Rules::parse(&rule("['a']", "MAP.md", "up-to = ['b']")).is_ok());
+        for bad in [
+            rule("['a']", "a/MAP.md", ""),
+            rule("['a']", "", ""),
+            rule("['a']", "..", ""),
+            rule("['a']", "MAP.md", "up-to = ['a/b']"),
+            rule("['a']", "MAP.md", "up_to = ['b']"),
+            rule("[]", "MAP.md", ""),
+            rule("['../a']", "MAP.md", ""),
+            rule("['a']", "MAP.md", "allow = [{ dirs = 'a/../..', why = '' }]"),
+        ] {
+            assert!(Rules::parse(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_require_scope_is_the_folders_and_the_file_above_them() {
+        let rules =
+            Rules::parse(&format!("{PROVENANCE}[[require]]\nid = 'map'\nwhy = ''\ndirs = ['crates/*/testdata/x/**']\nfile = 'M'\n"))
+                .unwrap();
+        let scope = rules.scope(&[]).unwrap();
+        assert_eq!(scope.under, ["", "", "crates"]);
+        assert!(scope.has("a/testdata/f") && scope.has("provenance.jsonc") && scope.has("q/M"));
+        assert!(!scope.has("a/f") && !scope.has("crates/b/f"));
+        let up = Rules::parse(&PROVENANCE.replace("'**/testdata', '**/testdata/**'", "'crates/testdata/a/**'")).unwrap();
+        assert_eq!(up.scope(&[]).unwrap().under, ["crates/testdata"], "the root the folder's file may be in");
     }
 
     #[test]
