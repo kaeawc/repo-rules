@@ -324,6 +324,22 @@ fn every_fixture_folder_says_where_it_came_from() {
 }
 
 #[test]
+fn every_name_in_the_map_is_a_method() {
+    let rules = "[[agree]]\nid = 'porting'\nwhy = 'name a method that exists'\neach = 'in'\nat = [\n\
+        { file = 'map.md', pattern = '^\\| [^|]*\\| `([a-z_]+)`', after = '^## Porting map' },\n\
+        { file = 'methods.rs', pattern = '^    \\(\"([a-z_]+)\",' },\n]\nallow = [{ value = 'none', why = 'no method' }]\n";
+    let map = "| x | `typo` |\n## Porting map\n| a | `tap` |\n| b | `none` |\n| c | `swipe` |\n";
+    let root = repo("agree-in", &[("repo-rules.toml", rules), ("map.md", map), ("methods.rs", "    (\"tap\",\n")]);
+    let want = "map.md:5: [porting] `swipe` is not one of the values in methods.rs: name a method that exists\n";
+    assert_eq!(repo_rules(&root, &["check"]), (Some(1), want.into()));
+    std::fs::write(root.join("methods.rs"), "    (\"tap\",\n    (\"swipe\",\n    (\"none\",\n").expect("write");
+    let stale = "allow `none`: [porting] nothing needs this exception any more; delete it (no method)\n";
+    assert_eq!(repo_rules(&root, &["check"]), (Some(1), stale.into()));
+    std::fs::write(root.join("map.md"), "| a | `tap` |\n").expect("write");
+    assert_eq!(repo_rules(&root, &["check"]).0, Some(2), "the heading is gone");
+}
+
+#[test]
 fn this_repository_keeps_its_own_rules() {
     assert_eq!(repo_rules(Path::new(env!("CARGO_MANIFEST_DIR")), &["check"]), (Some(0), String::new()));
 }

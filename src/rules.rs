@@ -75,13 +75,30 @@ struct Allow {
     why: String,
 }
 
-/// One value written in several places that must be the same in all of them.
+/// One value written in several places that must be the same in all of them, or values in one place that must each
+/// be among those in the others.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Agree {
     id: String,
     why: String,
+    #[serde(default)]
+    each: Each,
     at: Vec<Place>,
+    /// Values of the first place that the others needn't have. Only with `each = "in"`.
+    #[serde(default)]
+    allow: Vec<AllowValue>,
+}
+
+/// How the values of an `agree` relate.
+#[derive(Deserialize, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Each {
+    /// Every value is the first one.
+    #[default]
+    Same,
+    /// Every value of the first place is among the values of the rest.
+    In,
 }
 
 #[derive(Deserialize)]
@@ -90,6 +107,17 @@ struct Place {
     file: String,
     /// The first group is the value.
     pattern: String,
+    /// Read from the line after the first one this matches.
+    after: Option<String>,
+    /// Stop at the first line this matches, after `after`.
+    until: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AllowValue {
+    value: String,
+    why: String,
 }
 
 /// A file that every matching folder has, in it or in a folder above it.
@@ -258,6 +286,10 @@ impl Rules {
         }
         for a in &rules.agree {
             ensure!(!a.at.is_empty(), "{}: needs a place to look in", a.id);
+            match a.each {
+                Each::Same => ensure!(a.allow.is_empty(), "{}: `allow` excuses a value only with `each = \"in\"`", a.id),
+                Each::In => ensure!(a.at.len() > 1, "{}: `each = \"in\"` needs a place to look in and one to look for it", a.id),
+            }
         }
         for r in &rules.require {
             ensure!(!r.dirs.is_empty(), "{}: `dirs` needs a glob", r.id);
@@ -518,31 +550,91 @@ impl Link {
 
 impl Agree {
     fn check(&self, read: &mut Read<'_>, problems: &mut Vec<Problem>) -> anyhow::Result<()> {
-        let mut first: Option<(String, String)> = None;
-        let mut values = 0;
+        let mut found = Vec::new();
         for place in &self.at {
-            let pattern = one_group(&place.pattern)?;
-            let mut found = false;
-            for (n, line) in (1..).zip(read(&place.file)?.lines()) {
-                for value in pattern.captures_iter(line).filter_map(|c| c.get(1)) {
-                    found = true;
-                    values += 1;
-                    let (value, at) = (value.as_str(), format!("{}:{n}", place.file));
-                    match &first {
-                        None => first = Some((value.to_owned(), at)),
-                        Some((want, _)) if want == value => {}
-                        Some((want, from)) => problems.push(Problem {
-                            at,
-                            id: self.id.clone(),
-                            message: format!("`{value}` here, `{want}` at {from}: {}", self.why),
-                        }),
-                    }
-                }
+            found.push(place.values(read)?);
+        }
+        match self.each {
+            Each::Same => self.same(&found, problems),
+            Each::In => {
+                self.within(&found, problems);
+                Ok(())
             }
-            ensure!(found, "`{}` matches nothing in {}", place.pattern, place.file);
+        }
+    }
+
+    /// Every value is the first one.
+    fn same(&self, found: &[Vec<(String, String)>], problems: &mut Vec<Problem>) -> anyhow::Result<()> {
+        let mut all = found.iter().flatten();
+        let (want, from) = all.next().expect("every place found a value");
+        let mut values = 1;
+        for (value, at) in all {
+            values += 1;
+            if value != want {
+                problems.push(Problem {
+                    at: at.clone(),
+                    id: self.id.clone(),
+                    message: format!("`{value}` here, `{want}` at {from}: {}", self.why),
+                });
+            }
         }
         ensure!(values > 1, "found one value, so there is nothing to compare it with");
         Ok(())
+    }
+
+    /// Every value of the first place is among the values of the rest.
+    fn within(&self, found: &[Vec<(String, String)>], problems: &mut Vec<Problem>) {
+        let among: std::collections::BTreeSet<&str> = found[1..].iter().flatten().map(|(value, _)| value.as_str()).collect();
+        let mut files: Vec<&str> = self.at[1..].iter().map(|p| p.file.as_str()).collect();
+        files.dedup();
+        let mut used = vec![false; self.allow.len()];
+        for (value, at) in found[0].iter().filter(|(value, _)| !among.contains(value.as_str())) {
+            match self.allow.iter().position(|a| &a.value == value) {
+                Some(i) => used[i] = true,
+                None => problems.push(Problem {
+                    at: at.clone(),
+                    id: self.id.clone(),
+                    message: format!("`{value}` is not one of the values in {}: {}", files.join(", "), self.why),
+                }),
+            }
+        }
+        for (a, _) in self.allow.iter().zip(used).filter(|(_, used)| !used) {
+            problems.push(Problem {
+                at: format!("allow `{}`", a.value),
+                id: self.id.clone(),
+                message: format!("nothing needs this exception any more; delete it ({})", a.why),
+            });
+        }
+    }
+}
+
+impl Place {
+    /// Every value the pattern finds between `after` and `until`, with its `file:line`. None is an error.
+    fn values(&self, read: &mut Read<'_>) -> anyhow::Result<Vec<(String, String)>> {
+        let pattern = one_group(&self.pattern)?;
+        let after = self.after.as_deref().map(Regex::new).transpose()?;
+        let until = self.until.as_deref().map(Regex::new).transpose()?;
+        let text = read(&self.file)?;
+        let mut lines = (1..).zip(text.lines());
+        if let Some(after) = &after {
+            lines
+                .find(|(_, line)| after.is_match(line))
+                .with_context(|| format!("`after` `{}` matches no line in {}", after.as_str(), self.file))?;
+        }
+        let mut found = Vec::new();
+        let mut ended = until.is_none();
+        for (n, line) in lines {
+            if until.as_ref().is_some_and(|u| u.is_match(line)) {
+                ended = true;
+                break;
+            }
+            found.extend(
+                pattern.captures_iter(line).filter_map(|c| c.get(1)).map(|v| (v.as_str().to_owned(), format!("{}:{n}", self.file))),
+            );
+        }
+        ensure!(ended, "`until` `{}` matches no line after the start in {}", self.until.as_deref().unwrap_or_default(), self.file);
+        ensure!(!found.is_empty(), "`{}` matches nothing in {}", self.pattern, self.file);
+        Ok(found)
     }
 }
 
@@ -786,6 +878,45 @@ mod tests {
         let got = check(rules, &[("a.toml", "x = { rev = \"a1\" }, y = { rev = \"b2\" }")]).unwrap();
         assert_eq!(got, ["a.toml:1: [rev] `b2` here, `a1` at a.toml:1: bump them together"], "two on one line");
         assert!(check(rules, &[("a.toml", "x = { rev = \"a1\" }")]).is_err(), "one value agrees with itself forever");
+    }
+
+    const PORTING: &str = "[[agree]]\nid = 'porting'\nwhy = 'name a method that exists'\neach = 'in'\nat = [\n\
+        { file = 'map.md', pattern = '^\\| [^|]*\\| `([a-z_]+)`', after = '^## Porting map' },\n\
+        { file = 'methods.rs', pattern = '^    \\(\"([a-z_]+)\",', after = 'METHODS', until = '^\\];' },\n\
+        { file = 'more.rs', pattern = '^    \"([a-z_]+)\",' },\n]\n";
+
+    const MAP: &str = "| `gone` | `x` |\n## Porting map\n| a | `tap` |\n| b | `swipe` |\n| c | `none` |\n| d | `typo` |\n";
+    const METHODS: &str = "    (\"before\",\nconst METHODS = &[\n    (\"tap\",\n];\n    (\"after\",\n";
+
+    #[test]
+    fn each_value_of_the_first_place_is_among_the_rest() {
+        let files = [("map.md", MAP), ("methods.rs", METHODS), ("more.rs", "    \"swipe\",\n    \"extra\",\n")];
+        let got = check(PORTING, &files).unwrap();
+        let not = |v: &str, line: u32| {
+            format!("map.md:{line}: [porting] `{v}` is not one of the values in methods.rs, more.rs: name a method that exists")
+        };
+        assert_eq!(got, [not("none", 5), not("typo", 6)], "`gone` is above `after`; `before` and `after` are outside the table");
+        let allowed = format!("{PORTING}allow = [{{ value = 'none', why = 'no method' }}, {{ value = 'swipe', why = 'old' }}]\n");
+        let got = check(&allowed, &files).unwrap();
+        assert_eq!(got, [not("typo", 6), "allow `swipe`: [porting] nothing needs this exception any more; delete it (old)".to_owned()]);
+    }
+
+    #[test]
+    fn a_place_that_can_not_be_read_as_written_is_an_error() {
+        let files = |map: &'static str, methods: &'static str| [("map.md", map), ("methods.rs", methods), ("more.rs", "    \"x\",\n")];
+        assert!(check(PORTING, &files(MAP, METHODS)).is_ok());
+        assert!(check(PORTING, &files("| a | `tap` |\n", METHODS)).is_err(), "no `after` line");
+        assert!(check(PORTING, &files("## Porting map\n", METHODS)).is_err(), "nothing after it");
+        assert!(check(PORTING, &files(MAP, "const METHODS = &[\n    (\"tap\",\n")).is_err(), "no `until` line");
+        assert!(check(PORTING, &files(MAP, "const METHODS = &[\n];\n    (\"tap\",\n")).is_err(), "nothing before it");
+        for bad in [
+            PORTING.replace("each = 'in'", "each = 'some'"),
+            PORTING.replace("each = 'in'", "allow = [{ value = 'none', why = '' }]"),
+            "[[agree]]\nid = 'a'\nwhy = ''\neach = 'in'\nat = [{ file = 'a', pattern = '(.)' }]\n".to_owned(),
+            format!("{PORTING}allow = [{{ value = 'none' }}]\n"),
+        ] {
+            assert!(Rules::parse(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
